@@ -5,6 +5,8 @@ import { network } from 'hardhat';
 import { getAddress, parseEther, toFunctionSelector, type Hex } from 'viem';
 
 const PRICE = 10n ** 22n; // 1e30-precision oracle price (AGC/BNB-scale)
+const LIQ = 1; // CheckKind.Liquidation
+const TRIGGER = 2; // CheckKind.Trigger
 const pct = (bps: bigint) => (PRICE * (10_000n + bps)) / 10_000n;
 
 void describe('DarkPerpVault (Dark Book)', async function () {
@@ -200,8 +202,8 @@ void describe('DarkPerpVault (Dark Book)', async function () {
 
     // Healthy: the bit decrypts to false and the position stays open
     await v.write.requestLiquidationCheck([id]);
-    let check = await vault.read.getPendingCheck([id]);
-    let dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[3] as Hex });
+    let check = await vault.read.getPendingCheck([id, LIQ]);
+    let dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[2] as Hex });
     assert.equal(dec.clearValue, false);
     await v.write.finalizeLiquidation([id, false, dec.checkSignaturesArgs.decryptionProof]);
     assert.equal((await position(id)).isOpen, true);
@@ -209,8 +211,8 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     // -19%: equity 99,500 - 95,000 = 4,500 <= 25,000 maintenance
     await pushPrice(pct(-1_900n));
     await v.write.requestLiquidationCheck([id]);
-    check = await vault.read.getPendingCheck([id]);
-    dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[3] as Hex });
+    check = await vault.read.getPendingCheck([id, LIQ]);
+    dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[2] as Hex });
     assert.equal(dec.clearValue, true);
 
     // A forged result is rejected by the KMS signature check
@@ -222,22 +224,106 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     assert.equal(await cagcBalance(keeper), 4_975n);
   });
 
-  void it('invalidates an in-flight check when the position changes', async function () {
-    const { id } = await open(alice, true, 100_000n, 5);
-    await pushPrice(pct(-1_900n));
-    await vault.write.requestLiquidationCheck([id]);
-    const check = await vault.read.getPendingCheck([id]);
-    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[3] as Hex });
-
+  async function setTpSl(id: bigint, tp: bigint, sl: bigint) {
     const { encryptedValues, inputProof } = await fhevm.client.encryptValues({
-      values: [{ type: 'uint64', value: 50_000n }],
+      values: [
+        { type: 'uint64', value: tp },
+        { type: 'uint64', value: sl },
+      ],
       contractAddress: vault.address,
       userAddress: alice.account.address,
     });
     await (
       await as('DarkPerpVault', vault.address, alice)
-    ).write.addCollateral([id, encryptedValues[0] as Hex, inputProof as Hex]);
-    await assert.rejects(vault.write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]));
+    ).write.setTpSl([id, encryptedValues[0] as Hex, encryptedValues[1] as Hex, inputProof as Hex]);
+  }
+
+  async function addCollateral(id: bigint, amount: bigint) {
+    const { encryptedValues, inputProof } = await fhevm.client.encryptValues({
+      values: [{ type: 'uint64', value: amount }],
+      contractAddress: vault.address,
+      userAddress: alice.account.address,
+    });
+    return (await as('DarkPerpVault', vault.address, alice)).write.addCollateral([
+      id,
+      encryptedValues[0] as Hex,
+      inputProof as Hex,
+    ]);
+  }
+
+  // viem shows the decoded error name when the ABI has it, otherwise the raw selector
+  const reverts = (sig: string) => (err: Error) =>
+    err.message.includes(sig) || err.message.includes(toFunctionSelector(sig));
+
+  void it('does not let anyone reset a pending liquidation check', async function () {
+    const { id } = await open(alice, true, 100_000n, 5);
+    await pushPrice(pct(-1_900n));
+    await vault.write.requestLiquidationCheck([id]);
+    // Neither the trader nor a third party can overwrite the keeper's pending check
+    await assert.rejects(
+      (await as('DarkPerpVault', vault.address, alice)).write.requestLiquidationCheck([id]),
+      reverts('CheckAlreadyPending()'),
+    );
+    await assert.rejects(vault.write.requestLiquidationCheck([id]), reverts('CheckAlreadyPending()'));
+    // A TP/SL check uses its own slot and does not displace it
+    await setTpSl(id, 50_000n, 30_000n);
+    await vault.write.requestTriggerCheck([id]);
+    const check = await vault.read.getPendingCheck([id, LIQ]);
+    assert.equal(check[3], true);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[2] as Hex });
+    await vault.write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]);
+    assert.equal((await position(id)).isOpen, false);
+  });
+
+  void it('blocks collateral top-ups (even 0) while a liquidation check is pending', async function () {
+    const { id } = await open(alice, true, 100_000n, 5);
+    await pushPrice(pct(-1_900n));
+    await vault.write.requestLiquidationCheck([id]);
+    await assert.rejects(addCollateral(id, 0n), reverts('LiquidationCheckPending()'));
+    await assert.rejects(addCollateral(id, 50_000n), reverts('LiquidationCheckPending()'));
+    const check = await vault.read.getPendingCheck([id, LIQ]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[2] as Hex });
+    await vault.write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]);
+    assert.equal((await position(id)).isOpen, false);
+  });
+
+  void it('lets the trader top up before a check, which then reads the new collateral', async function () {
+    const { id } = await open(alice, true, 100_000n, 5);
+    await pushPrice(pct(-1_900n));
+    await addCollateral(id, 50_000n); // equity 149,500 - 95,000 = 54,500 > 25,000
+    await vault.write.requestLiquidationCheck([id]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, LIQ]))[2] as Hex,
+    });
+    assert.equal(dec.clearValue, false);
+  });
+
+  void it('expires an unfinalized check so a new one can be requested', async function () {
+    const { id } = await open(alice, true, 100_000n, 5);
+    await vault.write.requestLiquidationCheck([id]);
+    await networkHelpers.time.increase(601);
+    await pushPrice(pct(-1_900n));
+    await vault.write.requestLiquidationCheck([id]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, LIQ]))[2] as Hex,
+    });
+    assert.equal(dec.clearValue, true);
+  });
+
+  void it('changing TP/SL cancels only the pending TP/SL check', async function () {
+    const { id } = await open(alice, false, 100_000n, 2);
+    await setTpSl(id, 50_000n, 30_000n);
+    await pushPrice(pct(-600n));
+    await vault.write.requestTriggerCheck([id]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, TRIGGER]))[2] as Hex,
+    });
+    await setTpSl(id, 80_000n, 30_000n); // trader moves TP to 8%
+    await assert.rejects(
+      vault.write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]),
+      reverts('CheckInvalidated()'),
+    );
+    assert.equal((await position(id)).isOpen, true);
   });
 
   void it('executes an encrypted take-profit on a short without revealing the side', async function () {
@@ -258,7 +344,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await pushPrice(pct(200n));
     await vault.write.requestTriggerCheck([id]);
     let dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
-      ebool: (await vault.read.getPendingCheck([id]))[3] as Hex,
+      ebool: (await vault.read.getPendingCheck([id, TRIGGER]))[2] as Hex,
     });
     assert.equal(dec.clearValue, false);
     await vault.write.finalizeTrigger([id, false, dec.checkSignaturesArgs.decryptionProof]);
@@ -267,7 +353,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await pushPrice(pct(-600n));
     await vault.write.requestTriggerCheck([id]);
     dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
-      ebool: (await vault.read.getPendingCheck([id]))[3] as Hex,
+      ebool: (await vault.read.getPendingCheck([id, TRIGGER]))[2] as Hex,
     });
     assert.equal(dec.clearValue, true);
     await vault.write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);

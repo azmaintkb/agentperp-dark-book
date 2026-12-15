@@ -194,6 +194,10 @@ export async function publicPosition(conn: NetworkConnection, d: Deployment, pos
 // Keeper side
 // ---------------------------------------------------------------------------
 
+/** DarkPerpVault.CheckKind values */
+export const CHECK_LIQUIDATION = 1;
+export const CHECK_TRIGGER = 2;
+
 export type PriceSource = (oracleMarketId: number) => Promise<{ spot: bigint; twap: bigint } | null>;
 
 export type KeeperLog = (line: string) => void;
@@ -253,24 +257,28 @@ export class DarkBookKeeper {
 
   /** Request the 1-bit liquidation check, fetch its public decryption + KMS proof, finalize. */
   async checkLiquidation(id: bigint): Promise<boolean> {
-    await waitTx(this.conn, await this.c.vault.write.requestLiquidationCheck([id]));
-    const { result, proof } = await this.decryptCheck(id);
+    if (!(await this.c.vault.read.getPendingCheck([id, CHECK_LIQUIDATION]))[3]) {
+      await waitTx(this.conn, await this.c.vault.write.requestLiquidationCheck([id]));
+    }
+    const { result, proof } = await this.decryptCheck(id, CHECK_LIQUIDATION);
     await waitTx(this.conn, await this.c.vault.write.finalizeLiquidation([id, result, proof]));
     if (result) this.log(`  keeper: position #${id} was under maintenance margin -> liquidated`);
     return result;
   }
 
   async checkTrigger(id: bigint): Promise<boolean> {
-    await waitTx(this.conn, await this.c.vault.write.requestTriggerCheck([id]));
-    const { result, proof } = await this.decryptCheck(id);
+    if (!(await this.c.vault.read.getPendingCheck([id, CHECK_TRIGGER]))[3]) {
+      await waitTx(this.conn, await this.c.vault.write.requestTriggerCheck([id]));
+    }
+    const { result, proof } = await this.decryptCheck(id, CHECK_TRIGGER);
     await waitTx(this.conn, await this.c.vault.write.finalizeTrigger([id, result, proof]));
     if (result) this.log(`  keeper: position #${id} hit its encrypted TP/SL -> closed`);
     return result;
   }
 
-  private async decryptCheck(id: bigint) {
-    const check = await this.c.vault.read.getPendingCheck([id]);
-    const dec = await this.conn.fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[3] as Hex });
+  private async decryptCheck(id: bigint, kind: number) {
+    const check = await this.c.vault.read.getPendingCheck([id, kind]);
+    const dec = await this.conn.fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[2] as Hex });
     return { result: dec.clearValue, proof: dec.checkSignaturesArgs.decryptionProof };
   }
 

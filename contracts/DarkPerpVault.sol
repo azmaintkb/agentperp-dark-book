@@ -81,7 +81,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         uint64 openedAt;
         bool isOpen;
         bool hasTrigger; // TP or SL set (levels stay encrypted)
-        uint64 nonce; // bumps on every change; invalidates in-flight checks
+        uint64 nonce; // bumps when collateral changes or the position closes; invalidates in-flight checks
+        uint64 triggerNonce; // bumps when TP/SL changes; invalidates in-flight TP/SL checks only
         uint256 entryPrice; // public 1e30 TWAP at open
         ebool isLong;
         euint64 size;
@@ -100,6 +101,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     struct PendingCheck {
         CheckKind kind;
         uint64 nonce;
+        uint64 triggerNonce;
         uint64 requestedAt;
         uint256 price;
         ebool result;
@@ -127,7 +129,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
     uint256 public positionCount;
     mapping(uint256 => Position) private _positions;
-    mapping(uint256 => PendingCheck) private _checks;
+    /// @dev One slot per check kind, so a TP/SL check can never displace a liquidation check (or vice versa).
+    mapping(uint256 => mapping(CheckKind => PendingCheck)) private _checks;
     mapping(uint256 => address[]) private _viewers;
     mapping(address => uint256[]) private _positionsOf;
 
@@ -187,6 +190,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     error PriceDeviationTooHigh();
     error NoTrigger();
     error NoPendingCheck();
+    error CheckAlreadyPending();
+    error LiquidationCheckPending();
     error CheckExpired();
     error CheckInvalidated();
     error NoPendingNav();
@@ -349,6 +354,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         bytes calldata inputProof
     ) external nonReentrant {
         Position storage p = _ownedOpenPosition(positionId);
+        // Collateral can't be topped up while a liquidation check is in flight. Otherwise a trader could keep
+        // invalidating the keeper's proof (even with a 0 top-up) and never be liquidated.
+        if (_isValidCheck(_checks[positionId][CheckKind.Liquidation], p)) revert LiquidationCheckPending();
         euint64 amount = FHE.fromExternal(encAmount, inputProof);
         FHE.allowTransient(amount, address(cagc));
         euint64 received = cagc.confidentialTransferFrom(msg.sender, address(this), amount);
@@ -373,7 +381,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         p.hasTrigger = true;
         _share(p.tpPpm, positionId);
         _share(p.slPpm, positionId);
-        p.nonce++;
+        p.triggerNonce++; // cancels an in-flight TP/SL check only; liquidation checks stay valid
         emit TriggerSet(positionId);
     }
 
@@ -618,15 +626,11 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     }
 
     function getPendingCheck(
-        uint256 positionId
-    ) external view returns (CheckKind kind, uint64 requestedAt, uint256 price, bytes32 handle, bool stillValid) {
-        PendingCheck storage c = _checks[positionId];
-        Position storage p = _positions[positionId];
-        bool valid = c.kind != CheckKind.None &&
-            p.isOpen &&
-            c.nonce == p.nonce &&
-            block.timestamp <= uint256(c.requestedAt) + CHECK_TTL;
-        return (c.kind, c.requestedAt, c.price, ebool.unwrap(c.result), valid);
+        uint256 positionId,
+        CheckKind kind
+    ) external view returns (uint64 requestedAt, uint256 price, bytes32 handle, bool stillValid) {
+        PendingCheck storage c = _checks[positionId][kind];
+        return (c.requestedAt, c.price, ebool.unwrap(c.result), _isValidCheck(c, _positions[positionId]));
     }
 
     /// @notice Encrypted aggregate handles (pool, reserved, per-side OI). Not decryptable by anyone except via
@@ -710,11 +714,14 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         uint256 price,
         ebool result
     ) internal returns (bytes32 handle) {
+        // A valid pending check can't be overwritten: re-requesting would reset the keeper's proof window.
+        if (_isValidCheck(_checks[positionId][kind], p)) revert CheckAlreadyPending();
         FHE.allowThis(result);
         FHE.makePubliclyDecryptable(result);
-        _checks[positionId] = PendingCheck({
+        _checks[positionId][kind] = PendingCheck({
             kind: kind,
             nonce: p.nonce,
+            triggerNonce: p.triggerNonce,
             requestedAt: uint64(block.timestamp),
             price: price,
             result: result
@@ -730,16 +737,27 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         bool clearResult,
         bytes calldata decryptionProof
     ) internal returns (PendingCheck memory c) {
-        c = _checks[positionId];
+        c = _checks[positionId][kind];
         if (c.kind != kind) revert NoPendingCheck();
-        if (c.nonce != p.nonce) revert CheckInvalidated();
+        if (c.nonce != p.nonce || (kind == CheckKind.Trigger && c.triggerNonce != p.triggerNonce)) {
+            revert CheckInvalidated();
+        }
         if (block.timestamp > uint256(c.requestedAt) + CHECK_TTL) revert CheckExpired();
-        delete _checks[positionId];
+        delete _checks[positionId][kind];
 
         bytes32[] memory handles = new bytes32[](1);
         handles[0] = ebool.unwrap(c.result);
         FHE.checkSignatures(handles, abi.encode(clearResult), decryptionProof);
         emit CheckFinalized(positionId, kind, clearResult);
+    }
+
+    function _isValidCheck(PendingCheck storage c, Position storage p) internal view returns (bool) {
+        return
+            c.kind != CheckKind.None &&
+            p.isOpen &&
+            c.nonce == p.nonce &&
+            (c.kind != CheckKind.Trigger || c.triggerNonce == p.triggerNonce) &&
+            block.timestamp <= uint256(c.requestedAt) + CHECK_TTL;
     }
 
     function _accrueTradeFee(euint64 fee) internal {

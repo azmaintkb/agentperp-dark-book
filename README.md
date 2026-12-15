@@ -71,7 +71,9 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
 - **Realized NAV**: the LP NAV excludes open positions' unrealized PnL (all of it is encrypted). Deposits and
   withdrawals price off the last published NAV, which must be under 2 hours old.
 - **Liveness**: checks and NAV snapshots are two-step (request, then finalize with a KMS proof within 10 minutes).
-  Any change to the position or pool invalidates the pending proof, and the keeper retries.
+  Each check kind has its own slot and a valid pending check can't be re-requested, so nobody can reset the
+  keeper's proof window. Collateral can't be topped up while a liquidation check is pending (top up before it
+  instead). Changing TP/SL cancels only a pending TP/SL check. A NAV proof is rejected if the pool changed.
 - **Not audited.** Real AGC must not be used until a review is done.
 
 ## Network privacy with Nym (optional)
