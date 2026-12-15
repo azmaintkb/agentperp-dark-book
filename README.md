@@ -73,7 +73,12 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
 - **Liveness**: checks and NAV snapshots are two-step (request, then finalize with a KMS proof within 10 minutes).
   Each check kind has its own slot and a valid pending check can't be re-requested, so nobody can reset the
   keeper's proof window. Collateral can't be topped up while a liquidation check is pending (top up before it
-  instead). Changing TP/SL cancels only a pending TP/SL check. A NAV proof is rejected if the pool changed.
+  instead). Changing TP/SL cancels only a pending TP/SL check, and TP/SL checks respect the 60s minimum hold and
+  settle at the mark price when finalized. A pending NAV request can't be replaced for 10 minutes; a NAV proof is
+  rejected if the pool changed.
+- **Spread**: opens and closes pay the public |spot - TWAP| gap on top of the 0.10% fee (same for both sides), so a
+  lagging TWAP can't be traded against the LPs.
+- **Fee flushes** are batched (at most one a day), so the fee recipient can't read a single trade's fee.
 - **Not audited.** Real AGC must not be used until a review is done.
 
 ## Network privacy with Nym (optional)

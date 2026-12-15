@@ -267,6 +267,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await assert.rejects(vault.write.requestLiquidationCheck([id]), reverts('CheckAlreadyPending()'));
     // A TP/SL check uses its own slot and does not displace it
     await setTpSl(id, 50_000n, 30_000n);
+    await networkHelpers.time.increase(61); // TP/SL checks respect MIN_HOLD
     await vault.write.requestTriggerCheck([id]);
     const check = await vault.read.getPendingCheck([id, LIQ]);
     assert.equal(check[3], true);
@@ -313,6 +314,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
   void it('changing TP/SL cancels only the pending TP/SL check', async function () {
     const { id } = await open(alice, false, 100_000n, 2);
     await setTpSl(id, 50_000n, 30_000n);
+    await networkHelpers.time.increase(61);
     await pushPrice(pct(-600n));
     await vault.write.requestTriggerCheck([id]);
     const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
@@ -328,6 +330,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
 
   void it('executes an encrypted take-profit on a short without revealing the side', async function () {
     const { id } = await open(alice, false, 100_000n, 2); // short 200k
+    await networkHelpers.time.increase(61);
     const { encryptedValues, inputProof } = await fhevm.client.encryptValues({
       values: [
         { type: 'uint64', value: 50_000n }, // TP: 5% favourable move
@@ -403,6 +406,8 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await networkHelpers.time.increase(61);
     await pushPrice(PRICE);
     await (await as('DarkPerpVault', vault.address, alice)).write.closePosition([id]); // 500 close fee
+    await assert.rejects(vault.write.flushFees()); // batched: at most one flush per day
+    await networkHelpers.time.increase(86_400);
     await vault.write.flushFees();
     assert.equal(await cagcBalance(owner), 50n); // 5% of 1,000
   });
