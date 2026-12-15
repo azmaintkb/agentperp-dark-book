@@ -1,5 +1,6 @@
 // Reproductions for the 2026-12-15 independent review of DarkPerpVault.
-// Every test here PASSES against commit 8426d39: each one demonstrates a finding (see AUDIT-2026-12-15.md).
+// On 8426d39 every test here demonstrated a finding (see the review report linked from the PR). Tests marked FIXED now assert
+// the fixed behaviour; the others still demonstrate open design-level findings.
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 
@@ -61,7 +62,9 @@ void describe('Audit findings (reproductions)', async function () {
       contractAddress: vault.address,
       userAddress: wallet.account.address,
     });
-    await (await V(wallet)).write.setTpSl([id, encryptedValues[0] as Hex, encryptedValues[1] as Hex, inputProof as Hex]);
+    await (
+      await V(wallet)
+    ).write.setTpSl([id, encryptedValues[0] as Hex, encryptedValues[1] as Hex, inputProof as Hex]);
   }
 
   const decrypt64 = (handle: Hex, wallet: any, contract = vault.address) =>
@@ -102,7 +105,7 @@ void describe('Audit findings (reproductions)', async function () {
   });
 
   // ---------------------------------------------------------------- H-1
-  void it('H-1: anyone can overwrite a pending NAV request, so NAV never finalizes and LP exits freeze', async function () {
+  void it('H-1 FIXED: a pending NAV request can no longer be overwritten by a third party', async function () {
     await snapshot(); // fresh NAV at t0
     await networkHelpers.time.increase(3_601);
 
@@ -111,17 +114,14 @@ void describe('Audit findings (reproductions)', async function () {
     const keeperHandle = (await vault.read.pendingNavHandle()) as Hex;
     const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({ euint128: keeperHandle });
 
-    // bob is not an agent and has no stake; one cheap call replaces the pending handle (new block -> new handle)
-    await (await V(bob)).write.requestNavSnapshot();
-    assert.notEqual(await vault.read.pendingNavHandle(), keeperHandle);
-    await assert.rejects((await V(keeper)).write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]));
-
-    // repeated every time the keeper requests: after NAV_MAX_AGE every LP withdrawal (and deposit) reverts
-    await networkHelpers.time.increase(2 * 3_600);
-    await assert.rejects((await V(lp)).write.withdrawLP([1_000n]), (e: Error) => e.message.includes('NavTooOld'));
+    // on 8426d39 bob's call replaced the handle and voided the keeper's proof; now it reverts
+    await assert.rejects((await V(bob)).write.requestNavSnapshot());
+    assert.equal(await vault.read.pendingNavHandle(), keeperHandle);
+    await (await V(keeper)).write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]);
+    await (await V(lp)).write.withdrawLP([1_000n]);
   });
 
-  void it('H-1b: any agent can also invalidate a pending NAV with a free 0-collateral open', async function () {
+  void it('H-1b OPEN: any agent can still invalidate a pending NAV with a free 0-collateral open', async function () {
     await vault.write.requestNavSnapshot();
     const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({
       euint128: (await vault.read.pendingNavHandle()) as Hex,
@@ -132,18 +132,18 @@ void describe('Audit findings (reproductions)', async function () {
   });
 
   // ---------------------------------------------------------------- H-2
-  void it('H-2: open long at the lagging TWAP while spot is already 10% higher, close after TWAP catches up', async function () {
+  void it('H-2 FIXED: the |spot - TWAP| spread charged at open removes the lagging-TWAP arbitrage', async function () {
     await push(pct(1_000n), PRICE); // spot +10%, TWAP not yet: deviation 10% < 15% allowed
     const { id } = await open(alice, true, 100_000n, 5); // entry = TWAP = PRICE
     await networkHelpers.time.increase(61);
     await push(pct(1_000n)); // TWAP converges to the spot that was already public at open
     await (await V(alice)).write.closePosition([id]);
-    // +49,000 AGC (49% of collateral) with no price risk taken: LPs pay it
-    assert.equal(await cagcBalance(alice), 900_000n + 149_000n);
+    // on 8426d39 this paid +49,000 AGC risk-free; the 10% spread on 500k size (50k) now eats the lag
+    assert.ok((await cagcBalance(alice)) < 1_000_000n);
   });
 
   // ---------------------------------------------------------------- H-3
-  void it('H-3: NAV snapshots around single trades reveal size and SIDE of a position to anyone', async function () {
+  void it('H-3 OPEN: NAV snapshots around single trades reveal size and SIDE of a position to anyone', async function () {
     const s0 = await snapshot();
     const { id } = await open(alice, false, 100_000n, 2); // secret: short, size 200k
     const s1 = await snapshot();
@@ -163,22 +163,19 @@ void describe('Audit findings (reproductions)', async function () {
   });
 
   // ---------------------------------------------------------------- M-1
-  void it('M-1: TP/SL path skips MIN_HOLD (open -> oracle move -> close in seconds)', async function () {
+  void it('M-1 FIXED: the TP/SL path now respects MIN_HOLD', async function () {
     const { id } = await open(alice, true, 100_000n, 5);
     const openedAt = (await vault.read.getPosition([id]))[2] as bigint;
     await setTpSl(alice, id, 1n, 1n); // trigger on any move
     await push(pct(300n)); // oracle update the agent saw coming
-    await (await V(alice)).write.requestTriggerCheck([id]);
-    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
-      ebool: (await vault.read.getPendingCheck([id, TRIGGER]))[2] as Hex,
-    });
-    await (await V(alice)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
-    const now = BigInt(await networkHelpers.time.latest());
-    assert.ok(now - openedAt < 60n, `closed after ${now - openedAt}s`);
-    assert.equal((await vault.read.getPosition([id]))[3], false);
+    assert.ok(BigInt(await networkHelpers.time.latest()) - openedAt < 60n);
+    await assert.rejects((await V(alice)).write.requestTriggerCheck([id]), (e: Error) =>
+      e.message.includes('MinHoldNotMet'),
+    );
+    assert.equal((await vault.read.getPosition([id]))[3], true);
   });
 
-  void it('M-2: a trigger check locks the exit price for 10 minutes (free look-back option)', async function () {
+  void it('M-2 FIXED: a trigger settles at the mark price at finalize, not the price locked at request', async function () {
     const { id } = await open(alice, true, 100_000n, 5);
     await setTpSl(alice, id, 1n, 1n);
     await networkHelpers.time.increase(61);
@@ -191,22 +188,19 @@ void describe('Audit findings (reproductions)', async function () {
     await networkHelpers.time.increase(540);
     await push(pct(-1_500n));
     await (await V(alice)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
-    assert.ok((await cagcBalance(alice)) > 900_000n + 148_000n); // paid as if still +10%
+    // on 8426d39 this paid ~+49k as if still +10%; now it settles at -15% (a 75k loss)
+    assert.ok((await cagcBalance(alice)) < 1_000_000n - 70_000n);
   });
 
   // ---------------------------------------------------------------- M-3
-  void it('M-3: flushing fees right after one open tells the fee recipient the position size', async function () {
+  void it('M-3 FIXED (partly): fees can be flushed only once a day, not right after a single trade', async function () {
     await open(alice, true, 100_000n, 5); // size 500k -> fee 500
-    await (await V(owner)).write.flushFees(); // anyone can flush, at any time
-    const ownerCut = await cagcBalance(owner);
-    assert.equal(ownerCut, 25n);
-    // invert: fee - floor(0.95 fee) = 25 -> fee in [~481, 519] -> size in [~481k, 519k]
-    const fees = [...Array(1000).keys()].map(BigInt).filter((f) => f - (f * 9_500n) / 10_000n === ownerCut);
-    assert.ok(fees.includes(500n) && fees.length < 50);
+    // on 8426d39 an immediate flush paid the recipient 25 = 5% of this one trade's fee (size within ~4%)
+    await assert.rejects((await V(owner)).write.flushFees(), (e: Error) => e.message.includes('FlushTooSoon'));
   });
 
   // ---------------------------------------------------------------- M-4
-  void it('M-4: a trader with a known losing position deposits LP first and recovers part of the loss', async function () {
+  void it('M-4 OPEN: a trader with a known losing position deposits LP first and recovers part of the loss', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // size 500k
     await snapshot();
     await push(pct(-1_500n), pct(-1_500n)); // -15%: unrealized loss 75k, invisible to the realized NAV
@@ -223,7 +217,7 @@ void describe('Audit findings (reproductions)', async function () {
   });
 
   // ---------------------------------------------------------------- M-5
-  void it('M-5: probing the encrypted OI cap reveals which side another trader is on', async function () {
+  void it('M-5 OPEN: probing the encrypted OI cap reveals which side another trader is on', async function () {
     // market 1: per-side OI cap 1M
     await vault.write.addMarket(['TIGHT', 0, 1_000_000n, 1_000_000n, 1_000n]);
     await open(alice, true, 200_000n, 3, 1n); // secret: long 600k
@@ -246,23 +240,39 @@ void describe('Audit findings (reproductions)', async function () {
       contractAddress: vault.address,
       userAddress: alice.account.address,
     });
-    await m('addCollateral', await (await V(alice)).write.addCollateral([id, enc.encryptedValues[0] as Hex, enc.inputProof as Hex]));
+    await m(
+      'addCollateral',
+      await (await V(alice)).write.addCollateral([id, enc.encryptedValues[0] as Hex, enc.inputProof as Hex]),
+    );
     await setTpSl(alice, id, 50_000n, 50_000n);
+    await networkHelpers.time.increase(61);
     await m('requestLiquidationCheck', await vault.write.requestLiquidationCheck([id]));
     await m('requestTriggerCheck', await vault.write.requestTriggerCheck([id]));
     await m('requestNavSnapshot', await vault.write.requestNavSnapshot());
+    await networkHelpers.time.increase(86_400);
     await m('flushFees', await vault.write.flushFees());
     await push(pct(-1_900n));
     await networkHelpers.time.increase(601);
     await vault.write.requestLiquidationCheck([id]);
-    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: (await vault.read.getPendingCheck([id, 1]))[2] as Hex });
-    await m('finalizeLiquidation', await vault.write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]));
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, 1]))[2] as Hex,
+    });
+    await m(
+      'finalizeLiquidation',
+      await vault.write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]),
+    );
     const t = await open(alice, true, 100_000n, 5);
     await setTpSl(alice, t.id, 1n, 1n);
+    await networkHelpers.time.increase(61);
     await push(pct(-1_800n));
     await vault.write.requestTriggerCheck([t.id]);
-    const d2 = await fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: (await vault.read.getPendingCheck([t.id, 2]))[2] as Hex });
-    await m('finalizeTrigger(settle)', await vault.write.finalizeTrigger([t.id, true, d2.checkSignaturesArgs.decryptionProof]));
+    const d2 = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([t.id, 2]))[2] as Hex,
+    });
+    await m(
+      'finalizeTrigger(settle)',
+      await vault.write.finalizeTrigger([t.id, true, d2.checkSignaturesArgs.decryptionProof]),
+    );
     for (const [k, v] of Object.entries(report)) {
       console.log(`      ${k.padEnd(26)} HCU=${v.globalHCU} depth=${v.maxHCUDepth}`);
       assert.ok(v.globalHCU < 20_000_000 && v.maxHCUDepth < 5_000_000);

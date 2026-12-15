@@ -183,6 +183,7 @@ await beta.close(b1);
 log('beta closed its position manually');
 
 await keeper.publishNav();
+await networkHelpers.time.increase(86_400); // fee flushes are batched (at most one a day)
 await vault.write.flushFees();
 log('Fees flushed: 95% burned, 5% to the fee recipient (amounts stay encrypted)');
 

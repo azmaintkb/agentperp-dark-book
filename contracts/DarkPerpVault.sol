@@ -55,6 +55,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint256 public constant CHECK_TTL = 10 minutes; // a decrypted check must be finalized within this window
     uint256 public constant NAV_MAX_AGE = 2 hours;
     uint256 public constant LP_COOLDOWN = 1 hours;
+    uint256 public constant NAV_REQUEST_TTL = 10 minutes; // a pending NAV request can't be replaced before this
+    uint256 public constant FEE_FLUSH_INTERVAL = 1 days; // fee flushes batch many trades (no per-trade fee read-out)
     /// @dev Hard ceiling on a position's size in cAGC units. Keeps size * PPM < 2^64 for euint64 PnL math.
     uint64 public constant MAX_SIZE_CEILING = 1e12;
     uint256 private constant PRICE_PRECISION = 1e30;
@@ -153,6 +155,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint64 public lastFreeLiquidity;
     uint64 public lpExitBudget; // LP withdrawals allowed until the next snapshot (protected from traders)
     uint256 public lastNavAt;
+    uint256 public navRequestedAt;
+    uint256 public lastFeeFlushAt;
 
     // ---------------------------------------------------------------------
     // Events (no amounts, no direction: the book stays dark)
@@ -202,6 +206,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     error ExceedsLpExitBudget();
     error TooManyViewers();
     error ZeroAddress();
+    error NavRequestPending();
+    error NavRequestExpired();
+    error FlushTooSoon();
 
     modifier onlyAgent() {
         if (registry.balanceOf(msg.sender) == 0) revert NotAgent();
@@ -221,6 +228,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         registry = registry_;
         oracle = oracle_;
         feeRecipient = feeRecipient_;
+        lastFeeFlushAt = block.timestamp;
 
         _pool = _persist(FHE.asEuint64(0));
         _reserved = _persist(FHE.asEuint64(0));
@@ -286,7 +294,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         Market storage m = _markets[marketId];
         if (!m.exists) revert UnknownMarket();
         if (m.paused) revert MarketIsPaused();
-        uint256 price = _markPrice(m.oracleMarketId);
+        (uint256 price, uint64 spreadBps) = _markPriceAndSpread(m.oracleMarketId);
 
         ebool isLong = FHE.fromExternal(encIsLong, inputProof);
         euint64 collateralIn = FHE.fromExternal(encCollateral, inputProof);
@@ -319,7 +327,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         euint64 zero = FHE.asEuint64(0);
         size = FHE.select(ok, size, zero);
         maxProfit = FHE.select(ok, maxProfit, zero);
-        euint64 fee = FHE.div(FHE.mul(size, TRADE_FEE_BPS), BPS); // <= 0.5% of collateral at 5x
+        // Fee + side-neutral spread (|spot - TWAP|): opening at a lagging TWAP can't be arbitraged, and both
+        // sides pay the same, so the charge reveals nothing. size <= 5x received, so fee <= 75.5% of received.
+        euint64 fee = FHE.div(FHE.mul(size, TRADE_FEE_BPS + spreadBps), BPS);
         euint64 collateral = FHE.sub(received, fee);
 
         _reserved = _persist(FHE.select(ok, newReserved, _reserved));
@@ -407,8 +417,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function closePosition(uint256 positionId) external nonReentrant {
         Position storage p = _ownedOpenPosition(positionId);
         if (block.timestamp < uint256(p.openedAt) + MIN_HOLD_SECONDS) revert MinHoldNotMet();
-        uint256 price = _markPrice(_markets[p.marketId].oracleMarketId);
-        _settle(positionId, price, CheckKind.None);
+        _settle(positionId, CheckKind.None);
     }
 
     // ---------------------------------------------------------------------
@@ -452,6 +461,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function requestTriggerCheck(uint256 positionId) external returns (bytes32 handle) {
         Position storage p = _openPosition(positionId);
         if (!p.hasTrigger) revert NoTrigger();
+        if (block.timestamp < uint256(p.openedAt) + MIN_HOLD_SECONDS) revert MinHoldNotMet();
         uint256 price = _markPrice(_markets[p.marketId].oracleMarketId);
         (bool up, uint64 movePpm) = _move(p.entryPrice, price);
 
@@ -464,9 +474,11 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
     function finalizeTrigger(uint256 positionId, bool triggered, bytes calldata decryptionProof) external nonReentrant {
         Position storage p = _openPosition(positionId);
-        PendingCheck memory c = _consumeCheck(positionId, p, CheckKind.Trigger, triggered, decryptionProof);
+        _consumeCheck(positionId, p, CheckKind.Trigger, triggered, decryptionProof);
         if (!triggered) return;
-        _settle(positionId, c.price, CheckKind.Trigger);
+        // Settle at the current mark, not the price locked at request time: otherwise the request works as a
+        // free 10-minute look-back option on the exit price.
+        _settle(positionId, CheckKind.Trigger);
     }
 
     // ---------------------------------------------------------------------
@@ -525,6 +537,11 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     /// @notice Snapshot (pool, freeLiquidity) into one euint128 and mark it for public decryption.
     ///         Only aggregates are revealed; no position data.
     function requestNavSnapshot() external returns (bytes32 handle) {
+        // A pending request can't be replaced while its proof window is open: every new request makes a new
+        // handle, so replacing it would void the keeper's KMS proof (NAV never publishes, LP exits freeze).
+        if (navPending && navRequestNonce == stateNonce && block.timestamp <= navRequestedAt + NAV_REQUEST_TTL) {
+            revert NavRequestPending();
+        }
         euint64 capacity = FHE.mul(FHE.div(_pool, 10), MAX_UTILIZATION_BPS / 1_000);
         euint64 free = FHE.select(FHE.ge(capacity, _reserved), FHE.sub(capacity, _reserved), FHE.asEuint64(0));
         euint128 packed = FHE.or(FHE.shl(FHE.asEuint128(_pool), uint8(64)), FHE.asEuint128(free));
@@ -533,6 +550,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         _pendingNav = packed;
         navPending = true;
         navRequestNonce = stateNonce;
+        navRequestedAt = block.timestamp;
         handle = euint128.unwrap(packed);
         emit NavRequested(navRequestNonce, handle);
     }
@@ -540,6 +558,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function finalizeNavSnapshot(uint128 packedClear, bytes calldata decryptionProof) external {
         if (!navPending) revert NoPendingNav();
         if (navRequestNonce != stateNonce) revert NavInvalidated();
+        if (block.timestamp > navRequestedAt + NAV_REQUEST_TTL) revert NavRequestExpired();
         bytes32[] memory handles = new bytes32[](1);
         handles[0] = euint128.unwrap(_pendingNav);
         FHE.checkSignatures(handles, abi.encode(packedClear), decryptionProof);
@@ -555,6 +574,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
     /// @notice Burn the accrued 95% fee share and pay the 5% owner share (amounts stay encrypted).
     function flushFees() external nonReentrant {
+        // Batched: flushing right after a single trade would let the fee recipient read that trade's fee (= size).
+        if (block.timestamp < lastFeeFlushAt + FEE_FLUSH_INTERVAL) revert FlushTooSoon();
+        lastFeeFlushAt = block.timestamp;
         euint64 burnAmount = _burnAccrued;
         euint64 ownerAmount = _ownerAccrued;
         _burnAccrued = _persist(FHE.asEuint64(0));
@@ -654,14 +676,15 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     // Internals
     // ---------------------------------------------------------------------
 
-    function _settle(uint256 positionId, uint256 price, CheckKind reason) internal {
+    function _settle(uint256 positionId, CheckKind reason) internal {
         Position storage p = _positions[positionId];
+        (uint256 price, uint64 spreadBps) = _markPriceAndSpread(_markets[p.marketId].oracleMarketId);
         PnlParts memory r = _pnl(p, price);
 
         euint64 credit = FHE.add(p.collateral, r.gain);
         euint64 lossAndBorrow = FHE.add(r.loss, r.borrowFee);
         euint64 available = FHE.select(FHE.ge(credit, lossAndBorrow), FHE.sub(credit, lossAndBorrow), FHE.asEuint64(0));
-        euint64 closeFee = FHE.min(FHE.div(FHE.mul(p.size, TRADE_FEE_BPS), BPS), available);
+        euint64 closeFee = FHE.min(FHE.div(FHE.mul(p.size, TRADE_FEE_BPS + spreadBps), BPS), available);
         euint64 payout = FHE.sub(available, closeFee);
 
         // pool' = pool + collateral - payout - closeFee  (payout + closeFee <= collateral + maxProfit)
@@ -772,12 +795,18 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     }
 
     function _markPrice(uint32 oracleMarketId) internal view returns (uint256 twap) {
+        (twap, ) = _markPriceAndSpread(oracleMarketId);
+    }
+
+    /// @dev Mark = TWAP for both sides, so the execution price cannot leak the direction. spreadBps is the
+    ///      public |spot - TWAP| gap (rounded up), charged to both sides on open and close.
+    function _markPriceAndSpread(uint32 oracleMarketId) internal view returns (uint256 twap, uint64 spreadBps) {
         (uint256 spot, uint256 twap_, uint256 updatedAt) = oracle.getPrices(oracleMarketId);
         if (spot == 0 || twap_ == 0 || block.timestamp > updatedAt + MAX_PRICE_AGE) revert StalePrice();
         uint256 diff = spot > twap_ ? spot - twap_ : twap_ - spot;
-        if ((diff * BPS) / twap_ > MAX_DEVIATION_BPS) revert PriceDeviationTooHigh();
-        // Mark = TWAP for both sides, so the execution price cannot leak the direction.
-        return twap_;
+        uint256 dev = (diff * BPS + twap_ - 1) / twap_;
+        if (dev > MAX_DEVIATION_BPS) revert PriceDeviationTooHigh();
+        return (twap_, uint64(dev));
     }
 
     function _requireFreshNav() internal view {
