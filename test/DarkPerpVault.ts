@@ -236,8 +236,8 @@ void describe('DarkPerpVault (Dark Book)', async function () {
 
     await v.write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]);
     assert.equal((await position(id)).isOpen, false);
-    // reward = 5% of collateral (99,500) = 4,975
-    assert.equal(await cagcBalance(keeper), 4_975n);
+    // reward = flat 5% of the market's public min collateral (1,000) = 50, so it says nothing about the position
+    assert.equal(await cagcBalance(keeper), 50n);
   });
 
   async function setTpSl(id: bigint, tp: bigint, sl: bigint) {

@@ -7,6 +7,7 @@ import {Ownable2Step, Ownable} from "@openzeppelin/contracts/access/Ownable2Step
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC20} from "@openzeppelin/contracts/interfaces/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {ConfidentialAGC} from "./ConfidentialAGC.sol";
 import {IAgentIdRegistry, IPriceOracle} from "./interfaces/IDarkBookExternal.sol";
 
@@ -47,9 +48,15 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint64 public constant MAX_UTILIZATION_BPS = 8_000; // 80% of (pool - LP exit budget) may be reserved
     uint64 public constant MAX_PROFIT_MULT = 3;
     uint64 public constant MAINTENANCE_MARGIN_BPS = 500; // 5% of size
-    uint64 public constant LIQ_REWARD_BPS = 500; // 5% of collateral
+    /// @dev Liquidator reward = 5% of the market's public minimum collateral (a flat amount per market), so the
+    ///      liquidator's decrypted reward can't reveal the position's collateral (review N-4).
+    uint64 public constant LIQ_REWARD_BPS = 500;
     uint64 public constant BORROW_FEE_PPM_PER_DAY = 1_000; // 0.10% of size per day
     uint256 public constant MAX_DEVIATION_BPS = 1_500; // 15% spot vs TWAP
+    /// @dev Most spread an order or a keeper-run TP/SL close pays (review N-1, N-3). Opens revert publicly above it.
+    uint64 public constant MAX_SPREAD_BPS = 300;
+    /// @dev Smallest LP deposit, so a deposit can't round down to 0 shares (review N-2).
+    uint256 public constant MIN_LP_DEPOSIT_UNITS = 1_000;
     uint256 public constant MAX_PRICE_AGE = 30 minutes;
     uint256 public constant MIN_HOLD_SECONDS = 60;
     uint256 public constant CHECK_TTL = 10 minutes; // a decrypted check must be finalized within this window
@@ -332,6 +339,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         if (!m.exists) revert UnknownMarket();
         if (m.paused) revert MarketIsPaused();
         (uint256 price, uint64 spreadBps) = _markPriceAndSpread(m.oracleMarketId);
+        // A wide spread could eat most of the margin and leave the order liquidatable on arrival, and the agent
+        // can't see that (the order is encrypted). The spread is public, so this revert leaks nothing.
+        if (spreadBps > MAX_SPREAD_BPS) revert PriceDeviationTooHigh();
         _chargeOrderFee();
 
         ebool isLong = FHE.fromExternal(encIsLong, inputProof);
@@ -485,7 +495,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
         euint64 closeFee = FHE.min(FHE.div(FHE.mul(p.size, TRADE_FEE_BPS), BPS), p.collateral);
         euint64 remaining = FHE.sub(p.collateral, closeFee);
-        euint64 reward = FHE.min(FHE.div(FHE.mul(p.collateral, LIQ_REWARD_BPS), BPS), remaining);
+        uint64 flatReward = uint64((uint256(_markets[p.marketId].minCollateral) * LIQ_REWARD_BPS) / BPS);
+        euint64 reward = FHE.min(remaining, flatReward);
         euint64 toPool = FHE.sub(remaining, reward);
 
         _pool = _persist(FHE.add(_pool, toPool));
@@ -530,7 +541,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function requestDepositLP(uint256 amountAgc) external onlyAgent nonReentrant returns (uint256 batchId) {
         uint256 rate = cagc.rate();
         uint256 units = amountAgc / rate;
-        if (units == 0 || amountAgc % rate != 0) revert BadAmount();
+        if (units < MIN_LP_DEPOSIT_UNITS || amountAgc % rate != 0) revert BadAmount();
         batchId = currentBatch;
         LpBatch storage b = _lpBatches[batchId];
         if (units + b.depositUnits > MAX_SIZE_CEILING * 1_000) revert BadAmount(); // keeps the pool inside 64 bits
@@ -638,7 +649,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
             // profit, whenever the queue is larger than it (review R-1). Now only a factor-of-2 bracket leaks.
             euint64 capacity = FHE.mul(FHE.div(pool, 10), MAX_UTILIZATION_BPS / 1_000);
             euint64 free = FHE.select(FHE.ge(capacity, _reserved), FHE.sub(capacity, _reserved), FHE.asEuint64(0));
-            euint128 want = FHE.div(FHE.mul(FHE.asEuint128(pool), uint128(b.withdrawShares)), uint128(totalLpShares));
+            euint128 want = FHE.div(FHE.mul(FHE.asEuint128(pool), uint128(b.withdrawShares)), SafeCast.toUint128(totalLpShares));
             fill = _quantizedFill(FHE.asEuint64(want), free);
             _pool = _persist(FHE.sub(pool, fill)); // escrowed until finalize (or returned if the request expires)
         }
@@ -766,10 +777,6 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         return _positionsOf[trader];
     }
 
-    function viewersOf(uint256 positionId) external view returns (address[] memory) {
-        return _viewers[positionId];
-    }
-
     function getPendingCheck(
         uint256 positionId,
         CheckKind kind
@@ -793,6 +800,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function _settle(uint256 positionId, CheckKind reason) internal {
         Position storage p = _positions[positionId];
         (uint256 price, uint64 spreadBps) = _markPriceAndSpread(_markets[p.marketId].oracleMarketId);
+        // Anyone can finalize a TP/SL close, so cap the spread it pays: a hostile finalizer can't wait for a
+        // spread spike to charge the trader (review N-3). A trader's own close pays the full spread (H-2).
+        if (reason != CheckKind.None && spreadBps > MAX_SPREAD_BPS) spreadBps = MAX_SPREAD_BPS;
         PnlParts memory r = _pnl(p, price);
 
         euint64 credit = FHE.add(p.collateral, r.gain);

@@ -143,12 +143,12 @@ void describe('Audit findings (reproductions)', async function () {
 
   // ---------------------------------------------------------------- H-2
   void it('H-2 FIXED: the |spot - TWAP| spread charged at open removes the lagging-TWAP arbitrage', async function () {
-    await push(pct(1_000n), PRICE); // spot +10%, TWAP not yet: deviation 10% < 15% allowed
+    await push(pct(290n), PRICE); // spot +2.9%, TWAP not yet (opens above a 3% spread now revert, see N-1)
     const { id } = await open(alice, true, 100_000n, 5); // entry = TWAP = PRICE
     await networkHelpers.time.increase(61);
-    await push(pct(1_000n)); // TWAP converges to the spot that was already public at open
+    await push(pct(290n)); // TWAP converges to the spot that was already public at open
     await (await V(alice)).write.closePosition([id]);
-    // on 8426d39 this paid +49,000 AGC risk-free; the 10% spread on 500k size (50k) now eats the lag
+    // on 8426d39 this paid the lag risk-free; the 2.9% spread charged at open now eats it
     assert.ok((await cagcBalance(alice)) < 1_000_000n);
   });
 
@@ -363,5 +363,37 @@ void describe('Audit findings (reproductions)', async function () {
     assert.ok(delta > 0n);
     const size = (delta * 10_000n) / 500n;
     assert.ok(size >= 200_000n && size < 200_100n, `size ${size}`);
+  });
+
+  // ---------------------------------------------------------------- fresh pass at ef4e296
+  void it('N-1 FIXED: an order during a wide spread reverts publicly instead of opening liquidatable', async function () {
+    await push(pct(1_490n), PRICE); // spot 14.9% above TWAP
+    await assert.rejects(open(alice, true, 100_000n, 5), (e: Error) => e.message.includes('PriceDeviationTooHigh'));
+    await push(pct(300n), PRICE); // 3% is still fine
+    await open(alice, true, 100_000n, 5);
+  });
+
+  void it('N-2 FIXED: LP deposits below 1,000 AGC are refused, so none can round down to 0 shares', async function () {
+    await fundAgent(bob, 'bob', 0n);
+    await (await as('TestAGC', agc.address, bob)).write.approve([vault.address, parseEther('2000')]);
+    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('1')]));
+    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('999')]));
+    await (await V(bob)).write.requestDepositLP([parseEther('1000')]);
+  });
+
+  void it('N-3 FIXED: a TP/SL close finalized during a spread spike pays at most the 3% spread', async function () {
+    const { id } = await open(alice, true, 100_000n, 5); // size 500k, collateral 99,500
+    await setTpSl(alice, id, 1n, 1n);
+    await networkHelpers.time.increase(61);
+    await push(pct(1_000n)); // +10%
+    await vault.write.requestTriggerCheck([id]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, TRIGGER]))[2] as Hex,
+    });
+    const twap = pct(1_000n);
+    await oracle.write.push([0n, (twap * 11_400n) / 10_000n, twap]); // hostile finalizer waits for a 14% spread
+    await (await V(bob)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
+    // 99,500 + 50,000 gain - close fee 500k x (0.10% + 3% cap) = 15,500 -> 134,000 (uncapped: 70,500)
+    assert.equal(await cagcBalance(alice), 900_000n + 134_000n);
   });
 });

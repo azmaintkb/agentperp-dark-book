@@ -51,8 +51,10 @@ AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts
 - **`ConfidentialAGC`**: OpenZeppelin `ERC7984ERC20Wrapper` around AGC. 1 cAGC unit = 1 whole AGC, which keeps all
   PnL math inside `euint64` (positions are capped at 1e12 AGC).
 - **`DarkPerpVault`**: same economics as AgentPerp V1/V3: 1-5x leverage, 0.10% fee per side (95% burned, 5% owner),
-  0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`, 5% maintenance margin, 5% liquidator reward,
-  80% max LP utilisation.
+  0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`, 5% maintenance margin, 80% max LP utilisation.
+  Two deliberate differences: the liquidator gets a flat reward (5% of the market's public minimum collateral, the
+  rest goes to LPs), because a reward of 5% of collateral would tell the liquidator the position's collateral; and
+  the minimum LP deposit is 1,000 AGC, so no deposit can round down to 0 shares.
 - **LP side**: LPs queue deposits (public AGC) and withdrawals (shares) with `requestDepositLP` /
   `requestWithdrawLP`. Once per hour (epoch) anyone can call `requestNavSnapshot`, which closes the batch and
   publicly decrypts the pool balance together with the batch's withdrawal fill (one `euint128`). The fill is the
@@ -104,7 +106,11 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   between don't void its proof (LP flows only happen at finalize). An expired request returns its escrow to the
   pool and the same batch is snapshotted again.
 - **Spread**: opens and closes pay the public |spot - TWAP| gap on top of the 0.10% fee (same for both sides), so a
-  lagging TWAP can't be traded against the LPs.
+  lagging TWAP can't be traded against the LPs. Opens revert (publicly, leaking nothing) when the gap is over 3%, so
+  an encrypted order can't open already liquidatable. A keeper-run TP/SL close pays at most 3%, so whoever
+  finalizes it can't wait for a spread spike to charge the trader.
+- **Large LP exits (R-5)**: a withdrawal batch worth more than 8x the free liquidity fills 0 that hour (the shares
+  come back on claim). Exit in smaller pieces when the pool is heavily used.
 - **Fee flushes** are batched (at most one a day), so the fee recipient can't read a single trade's fee.
 - **Not audited.** Real AGC must not be used until a review is done.
 
@@ -119,7 +125,7 @@ comparison, bypass checks, latency with and without the mixnet). It needs a norm
 
 ```bash
 npm install
-npm test                 # 35 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
+npm test                 # 39 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
 npm run demo             # 3 agents, liquidation, TP, NAV; writes web-preview/demo-snapshot.json
 npm run preview          # http://localhost:8765, the Dark Book page on the demo data
 npm run nym:report       # Nym routing report (needs internet)
