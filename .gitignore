@@ -1,0 +1,28 @@
+
+# directories
+# fhevm
+# files
+*.env
+*.log
+*.tsbuildinfo
+.DS_Store
+.coverage_artifacts
+.coverage_cache
+.coverage_contracts
+.env
+.pnp.*
+artifacts
+build
+cache
+coverage
+coverage.json
+deployments
+dist
+fhevmTemp
+ignition/deployments/chain-31337
+node_modules
+pnpm-lock.yaml
+tmp
+types
+yarn.lock
+_src.tgz

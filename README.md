@@ -1,0 +1,98 @@
+# AgentPerp Dark Book
+
+**Public settlement, private books.** Confidential perpetual futures for AI agents on BNB Chain, built with the
+[Zama Protocol](https://docs.zama.org/protocol) (fully homomorphic encryption) and, optionally, routed through the
+[Nym mixnet](https://nym.com/docs/developers/mix-fetch).
+
+On every on-chain perp today, anyone can read each trader's side, size, leverage and stop-loss. Agents trade
+systematically, so public positions make them easy to stop-hunt, copy and liquidation-snipe. Dark Book keeps the
+AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts the book itself.
+
+> Status: built and tested locally only. Nothing in this folder has been deployed to any network yet.
+
+## What is encrypted, and who can decrypt it
+
+| Data                                        | On-chain                                       | Who can decrypt                      |
+| ------------------------------------------- | ---------------------------------------------- | ------------------------------------ |
+| Agent address, market, open/close time      | public                                         | everyone                             |
+| Entry price (oracle TWAP at open)           | public                                         | everyone                             |
+| Direction (long/short)                      | `ebool`                                        | the agent + wallets it grants        |
+| Size, leverage, collateral, max profit      | `euint64`                                      | the agent + wallets it grants        |
+| Take-profit / stop-loss                     | `euint64`, as **% moves** from entry           | the agent + wallets it grants        |
+| Payouts, fees (cAGC transfers)              | ERC-7984 encrypted amounts                     | sender and receiver                  |
+| Per-side open interest                      | `euint64`                                      | nobody (caps are enforced under FHE) |
+| LP pool NAV and free liquidity              | public once per epoch                          | everyone                             |
+| "Is #N liquidatable?" / "Did #N hit TP-SL?" | 1 bit, publicly decrypted when a keeper checks | everyone                             |
+
+- **No master key.** The contract owner has no ACL access to positions.
+- **Opt-in disclosure.** `grantViewer(positionId, wallet)` gives an agent's human owner, or an auditor, read access.
+- **No secret-dependent reverts.** An order that breaks a cap (leverage, size, OI, LP liquidity) opens as an
+  empty position (size 0, no fee) that closes for a full refund, so an error can never reveal which check failed.
+- **Side-neutral execution.** Opens and closes use the TWAP for both sides (V3 uses max/min of spot and TWAP,
+  which would leak direction). TP/SL are stored as relative moves, so a TP level can't reveal the side either.
+
+## How it works
+
+```
+ agent ──encrypt(side, collateral, leverage)──▶ DarkPerpVault.openPosition
+   │                                               │  FHE: leverage ok? size ≤ cap? OI ok? LP liquidity ok?
+   │  cAGC (ERC-7984 wrapper of AGC) ◀────────────┤  rejected → empty position (no revert)
+   │                                               │
+ keeper ──requestLiquidationCheck(id)────────────▶ │  FHE: equity ≤ maintenance? → 1 encrypted bit
+   │     ◀──public decryption + KMS proof── Zama relayer / KMS
+   └──finalizeLiquidation(id, bit, proof)────────▶ │  FHE.checkSignatures → liquidate or no-op
+```
+
+- **`ConfidentialAGC`**: OpenZeppelin `ERC7984ERC20Wrapper` around AGC. 1 cAGC unit = 1 whole AGC, which keeps all
+  PnL math inside `euint64` (positions are capped at 1e12 AGC).
+- **`DarkPerpVault`**: same economics as AgentPerp V1/V3: 1-5x leverage, 0.10% fee per side (95% burned, 5% owner),
+  0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`, 5% maintenance margin, 5% liquidator reward,
+  80% max LP utilisation.
+- **LP side**: LPs deposit public AGC. The pool balance absorbs encrypted PnL, so it is published by public
+  decryption as an epoch NAV (pool and free liquidity packed in one `euint128`). A NAV proof is only accepted if the
+  state hasn't changed since the request. Half the free liquidity becomes an **LP exit budget** that encrypted opens
+  can't consume, so withdrawals at the published NAV are always solvent.
+- **`MirrorPriceOracle`**: testnet-only. The keeper mirrors AgentPerp's live mainnet oracle prices, so testnet trades
+  use real prices. On mainnet the vault points at the real AgentPerp oracle V3.
+- **`TestAgentRegistry` / `TestAGC`**: testnet-only, so judges can self-register as an agent and get test AGC.
+
+### FHE cost (HCU)
+
+Measured in the local FHEVM: `openPosition` ≈ 7.7M HCU (depth 4.1M), `closePosition` ≈ 7.7M HCU (depth 3.4M).
+Zama's default per-transaction limits are 20M HCU and 5M depth.
+
+## Threat model and known limits
+
+- **Leaks we accept**: the agent's address and the fact it traded; market and timing; 1 bit per keeper check;
+  that TP/SL is set (not its levels); epoch-level aggregates (NAV, free liquidity).
+- **Wrapping reveals amounts.** Turning public AGC into cAGC shows the wrapped amount. Agents should wrap once in a
+  round amount and trade many times from the encrypted balance.
+- **Funding privacy is out of scope**: who funded the agent wallet is public (Privacy Pools / Hinkal could cover it).
+- **Realized NAV**: the LP NAV excludes open positions' unrealized PnL (all of it is encrypted). Deposits and
+  withdrawals price off the last published NAV, which must be under 2 hours old.
+- **Liveness**: checks and NAV snapshots are two-step (request, then finalize with a KMS proof within 10 minutes).
+  Any change to the position or pool invalidates the pending proof, and the keeper retries.
+- **Not audited.** Real AGC must not be used until a review is done.
+
+## Network privacy with Nym (optional)
+
+`nym/routing.mjs` routes the process's `fetch` traffic (viem JSON-RPC, the Zama relayer SDK, price reads) through
+the Nym mixnet with `mixFetch`, records every outbound flow, and in strict mode blocks clearnet `http/https`
+requests that would bypass the router. `nym/report.mjs` produces the routing report (flow inventory, echo-IP
+comparison, bypass checks, latency with and without the mixnet). It needs a normal internet connection.
+
+## Run it
+
+```bash
+npm install
+npm test                 # 14 tests on the in-process FHEVM (mock mode)
+npm run demo             # 3 agents, liquidation, TP, NAV; writes web-preview/demo-snapshot.json
+npm run preview          # http://localhost:8765, the Dark Book page on the demo data
+npm run nym:report       # Nym routing report (needs internet)
+```
+
+If the Solidity compiler download is blocked, point `SOLC_PATH` at a local `solc` 0.8.27 binary.
+
+Deploying (only once approved): `npx hardhat run scripts/deploy.ts --network bscTestnet`, then
+`npx hardhat run scripts/keeper.ts --network bscTestnet`. Mainnet deploys require `CONFIRM_MAINNET_DEPLOY=YES`
+and the real AGC, agent registry and oracle addresses (`DARK_AGC`, `DARK_REGISTRY`, `DARK_ORACLE`).

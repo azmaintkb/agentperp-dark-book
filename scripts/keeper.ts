@@ -1,0 +1,45 @@
+// Dark Book keeper: mirrors prices, runs 1-bit liquidation and TP/SL checks, publishes epoch NAV.
+//
+//   npx hardhat run scripts/keeper.ts --network <name>
+//
+// Env:
+//   KEEPER_INTERVAL_SECONDS  loop interval (default 60; 0 = run once and exit)
+//   KEEPER_NAV_SECONDS       NAV snapshot interval (default 600)
+//   MAINNET_RPC_URL          BSC mainnet RPC to mirror AgentPerp V3 oracle prices (testnet/local only)
+//   NYM_ROUTE=1              route this process's HTTP traffic through the Nym mixnet (see nym/)
+import { network } from 'hardhat';
+
+import { DarkBookKeeper, MAINNET_ORACLE_V3, loadDeployment, mainnetOracleSource } from './lib/darkbook.js';
+
+const conn = await network.getOrCreate();
+const d = loadDeployment(conn.networkName);
+const [wallet] = await conn.viem.getWalletClients();
+
+const isMainnet = d.chainId === 56;
+const mirror =
+  !isMainnet && process.env.MAINNET_RPC_URL
+    ? mainnetOracleSource(process.env.MAINNET_RPC_URL, MAINNET_ORACLE_V3)
+    : null;
+const keeper = await DarkBookKeeper.create(
+  conn,
+  d,
+  wallet,
+  mirror,
+  (l) => console.log(new Date().toISOString(), l),
+  Number(process.env.KEEPER_NAV_SECONDS ?? 600),
+);
+
+const interval = Number(process.env.KEEPER_INTERVAL_SECONDS ?? 60);
+console.log(
+  `Dark Book keeper on ${conn.networkName} (chain ${d.chainId}), vault ${d.contracts.vault}, prices: ${mirror ? 'mirrored from mainnet' : 'on-chain oracle as-is'}`,
+);
+for (;;) {
+  try {
+    const r = await keeper.runOnce();
+    console.log(new Date().toISOString(), `pass done: ${r.liquidated} liquidated, ${r.triggered} TP/SL executed`);
+  } catch (err) {
+    console.error(new Date().toISOString(), 'keeper pass failed:', (err as Error).message);
+  }
+  if (interval <= 0) break;
+  await new Promise((res) => setTimeout(res, interval * 1000));
+}

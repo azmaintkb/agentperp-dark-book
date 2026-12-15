@@ -1,0 +1,318 @@
+// Shared helpers for Dark Book scripts: deployment records, agent actions and the keeper loop.
+// Every script runs through Hardhat, so the same code encrypts/decrypts against the in-process
+// cleartext FHEVM (local) and the real Zama relayer + KMS (BSC testnet).
+import fs from 'node:fs';
+import path from 'node:path';
+
+import type { NetworkConnection } from 'hardhat/types/network';
+import { getAddress, type Address, type Hex } from 'viem';
+
+export type Deployment = {
+  network: string;
+  chainId: number;
+  deployedAt: string;
+  owner: Address;
+  contracts: {
+    agc: Address;
+    registry: Address;
+    oracle: Address;
+    cagc: Address;
+    vault: Address;
+  };
+  markets: { id: number; symbol: string; oracleMarketId: number }[];
+};
+
+export const DEPLOYMENTS_DIR = path.resolve(import.meta.dirname, '..', '..', 'deployments');
+
+export function deploymentPath(networkName: string) {
+  return path.join(DEPLOYMENTS_DIR, `${networkName}.json`);
+}
+
+export function saveDeployment(d: Deployment) {
+  fs.mkdirSync(DEPLOYMENTS_DIR, { recursive: true });
+  fs.writeFileSync(deploymentPath(d.network), JSON.stringify(d, null, 2) + '\n');
+}
+
+export function loadDeployment(networkName: string): Deployment {
+  const file = deploymentPath(networkName);
+  if (!fs.existsSync(file))
+    throw new Error(`No Dark Book deployment for '${networkName}' (${file}). Run scripts/deploy.ts first.`);
+  return JSON.parse(fs.readFileSync(file, 'utf8')) as Deployment;
+}
+
+/** Same market list as AgentPerp mainnet V3 (oracle market ids 0..2). Sizes in whole AGC. */
+export const DARK_MARKETS = [
+  { symbol: 'AGCBNB', oracleMarketId: 0, maxSize: 50_000_000n, maxOiPerSide: 500_000_000n, minCollateral: 1_000n },
+  { symbol: 'AIBNB', oracleMarketId: 1, maxSize: 100_000_000n, maxOiPerSide: 1_000_000_000n, minCollateral: 1_000n },
+  { symbol: 'STARSAIBNB', oracleMarketId: 2, maxSize: 50_000_000n, maxOiPerSide: 500_000_000n, minCollateral: 1_000n },
+] as const;
+
+export type Wallet = Awaited<ReturnType<NetworkConnection['viem']['getWalletClients']>>[number];
+
+export async function contractsFor(conn: NetworkConnection, d: Deployment, wallet?: Wallet) {
+  const opts = wallet ? { client: { wallet } } : undefined;
+  return {
+    agc: await conn.viem.getContractAt('TestAGC', d.contracts.agc, opts),
+    registry: await conn.viem.getContractAt('TestAgentRegistry', d.contracts.registry, opts),
+    oracle: await conn.viem.getContractAt('MirrorPriceOracle', d.contracts.oracle, opts),
+    cagc: await conn.viem.getContractAt('ConfidentialAGC', d.contracts.cagc, opts),
+    vault: await conn.viem.getContractAt('DarkPerpVault', d.contracts.vault, opts),
+  };
+}
+
+export type Contracts = Awaited<ReturnType<typeof contractsFor>>;
+
+async function waitTx(conn: NetworkConnection, hash: Hex) {
+  const pc = await conn.viem.getPublicClient();
+  const receipt = await pc.waitForTransactionReceipt({ hash });
+  if (receipt.status !== 'success') throw new Error(`tx reverted: ${hash}`);
+  return receipt;
+}
+
+// ---------------------------------------------------------------------------
+// Agent side
+// ---------------------------------------------------------------------------
+
+export type Order = { marketId: number; isLong: boolean; collateral: bigint; leverage: number };
+
+export class DarkBookAgent {
+  constructor(
+    readonly conn: NetworkConnection,
+    readonly d: Deployment,
+    readonly wallet: Wallet,
+    readonly c: Contracts,
+  ) {}
+
+  static async create(conn: NetworkConnection, d: Deployment, wallet: Wallet) {
+    return new DarkBookAgent(conn, d, wallet, await contractsFor(conn, d, wallet));
+  }
+
+  get address(): Address {
+    return this.wallet.account.address;
+  }
+
+  /** Register as a test agent, take faucet AGC, wrap into cAGC and approve the vault as operator. */
+  async onboard(handle: string, wrapWholeAgc: bigint) {
+    if ((await this.c.registry.read.balanceOf([this.address])) === 0n) {
+      await waitTx(this.conn, await this.c.registry.write.register([handle]));
+    }
+    await waitTx(this.conn, await this.c.agc.write.faucet());
+    const amount = wrapWholeAgc * 10n ** 18n;
+    await waitTx(this.conn, await this.c.agc.write.approve([this.d.contracts.cagc, amount]));
+    await waitTx(this.conn, await this.c.cagc.write.wrap([this.address, amount]));
+    const until = Math.floor(Date.now() / 1000) + 30 * 86_400;
+    await waitTx(this.conn, await this.c.cagc.write.setOperator([this.d.contracts.vault, until]));
+  }
+
+  async open(o: Order): Promise<bigint> {
+    const { encryptedValues, inputProof } = await this.conn.fhevm.client.encryptValues({
+      values: [
+        { type: 'bool', value: o.isLong },
+        { type: 'uint64', value: o.collateral },
+        { type: 'uint8', value: o.leverage },
+      ],
+      contractAddress: this.d.contracts.vault,
+      userAddress: this.address,
+    });
+    const h = encryptedValues as unknown as Hex[];
+    await waitTx(
+      this.conn,
+      await this.c.vault.write.openPosition([BigInt(o.marketId), h[0], h[1], h[2], inputProof as Hex]),
+    );
+    const ids = await this.c.vault.read.positionsOf([this.address]);
+    return ids[ids.length - 1];
+  }
+
+  /** tp/sl as percentages of entry price (e.g. 5 = 5%). 0 disables. */
+  async setTpSl(positionId: bigint, tpPct: number, slPct: number) {
+    const { encryptedValues, inputProof } = await this.conn.fhevm.client.encryptValues({
+      values: [
+        { type: 'uint64', value: BigInt(Math.round(tpPct * 10_000)) },
+        { type: 'uint64', value: BigInt(Math.round(slPct * 10_000)) },
+      ],
+      contractAddress: this.d.contracts.vault,
+      userAddress: this.address,
+    });
+    const h = encryptedValues as unknown as Hex[];
+    await waitTx(this.conn, await this.c.vault.write.setTpSl([positionId, h[0], h[1], inputProof as Hex]));
+  }
+
+  async grantViewer(positionId: bigint, viewer: Address) {
+    await waitTx(this.conn, await this.c.vault.write.grantViewer([positionId, viewer]));
+  }
+
+  async close(positionId: bigint) {
+    await waitTx(this.conn, await this.c.vault.write.closePosition([positionId]));
+  }
+
+  async cagcBalance(): Promise<bigint> {
+    const handle = (await this.c.cagc.read.confidentialBalanceOf([this.address])) as Hex;
+    return this.conn.fhevm.helpers.decryptUint64({
+      euint64: handle,
+      contractAddress: this.d.contracts.cagc,
+      userAddress: this.address,
+    });
+  }
+}
+
+/** Decrypt a position as `viewer` (the trader or a granted wallet). Throws if the viewer has no ACL access. */
+export async function decryptPosition(conn: NetworkConnection, d: Deployment, positionId: bigint, viewer: Address) {
+  const vault = await conn.viem.getContractAt('DarkPerpVault', d.contracts.vault);
+  const p = await vault.read.getPosition([positionId]);
+  const opts = { contractAddress: d.contracts.vault, userAddress: viewer };
+  const h = conn.fhevm.helpers;
+  return {
+    id: positionId,
+    trader: getAddress(p[0]),
+    marketId: Number(p[1]),
+    isOpen: p[3],
+    entryPrice: p[5],
+    isLong: await h.decryptBool({ ebool: p[6] as Hex, ...opts }),
+    size: await h.decryptUint64({ euint64: p[7] as Hex, ...opts }),
+    collateral: await h.decryptUint64({ euint64: p[8] as Hex, ...opts }),
+    maxProfit: await h.decryptUint64({ euint64: p[9] as Hex, ...opts }),
+  };
+}
+
+/** What anyone can read from the chain about a position: no side, no size, no margin. */
+export async function publicPosition(conn: NetworkConnection, d: Deployment, positionId: bigint) {
+  const vault = await conn.viem.getContractAt('DarkPerpVault', d.contracts.vault);
+  const p = await vault.read.getPosition([positionId]);
+  return {
+    id: positionId,
+    trader: getAddress(p[0]),
+    marketId: Number(p[1]),
+    openedAt: Number(p[2]),
+    isOpen: p[3],
+    hasTrigger: p[4],
+    entryPrice: p[5],
+    sealed: { isLong: p[6], size: p[7], collateral: p[8] },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Keeper side
+// ---------------------------------------------------------------------------
+
+export type PriceSource = (oracleMarketId: number) => Promise<{ spot: bigint; twap: bigint } | null>;
+
+export type KeeperLog = (line: string) => void;
+
+export class DarkBookKeeper {
+  private lastNavRequestAt = 0;
+
+  constructor(
+    readonly conn: NetworkConnection,
+    readonly d: Deployment,
+    readonly c: Contracts,
+    readonly prices: PriceSource | null,
+    readonly log: KeeperLog = (l) => console.log(l),
+    readonly navEverySeconds = 600,
+  ) {}
+
+  static async create(
+    conn: NetworkConnection,
+    d: Deployment,
+    wallet: Wallet,
+    prices: PriceSource | null,
+    log?: KeeperLog,
+    navEverySeconds?: number,
+  ) {
+    return new DarkBookKeeper(conn, d, await contractsFor(conn, d, wallet), prices, log, navEverySeconds);
+  }
+
+  /** One full pass: mirror prices, check every open position, publish NAV when due. */
+  async runOnce(nowSeconds = Math.floor(Date.now() / 1000)) {
+    if (this.prices) await this.mirrorPrices();
+    const count = await this.c.vault.read.positionCount();
+    let liquidated = 0;
+    let triggered = 0;
+    for (let id = 1n; id <= count; id++) {
+      const p = await this.c.vault.read.getPosition([id]);
+      if (!p[3]) continue;
+      if (await this.checkLiquidation(id)) {
+        liquidated++;
+        continue;
+      }
+      if (p[4] && (await this.checkTrigger(id))) triggered++;
+    }
+    if (nowSeconds - this.lastNavRequestAt >= this.navEverySeconds) {
+      await this.publishNav();
+      this.lastNavRequestAt = nowSeconds;
+    }
+    return { liquidated, triggered };
+  }
+
+  async mirrorPrices() {
+    for (const m of this.d.markets) {
+      const px = await this.prices!(m.oracleMarketId);
+      if (!px) continue;
+      await waitTx(this.conn, await this.c.oracle.write.push([BigInt(m.oracleMarketId), px.spot, px.twap]));
+    }
+  }
+
+  /** Request the 1-bit liquidation check, fetch its public decryption + KMS proof, finalize. */
+  async checkLiquidation(id: bigint): Promise<boolean> {
+    await waitTx(this.conn, await this.c.vault.write.requestLiquidationCheck([id]));
+    const { result, proof } = await this.decryptCheck(id);
+    await waitTx(this.conn, await this.c.vault.write.finalizeLiquidation([id, result, proof]));
+    if (result) this.log(`  keeper: position #${id} was under maintenance margin -> liquidated`);
+    return result;
+  }
+
+  async checkTrigger(id: bigint): Promise<boolean> {
+    await waitTx(this.conn, await this.c.vault.write.requestTriggerCheck([id]));
+    const { result, proof } = await this.decryptCheck(id);
+    await waitTx(this.conn, await this.c.vault.write.finalizeTrigger([id, result, proof]));
+    if (result) this.log(`  keeper: position #${id} hit its encrypted TP/SL -> closed`);
+    return result;
+  }
+
+  private async decryptCheck(id: bigint) {
+    const check = await this.c.vault.read.getPendingCheck([id]);
+    const dec = await this.conn.fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[3] as Hex });
+    return { result: dec.clearValue, proof: dec.checkSignaturesArgs.decryptionProof };
+  }
+
+  async publishNav() {
+    await waitTx(this.conn, await this.c.vault.write.requestNavSnapshot());
+    const handle = (await this.c.vault.read.pendingNavHandle()) as Hex;
+    const dec = await this.conn.fhevm.helpers.decryptPublicUint128WithSignatures({ euint128: handle });
+    try {
+      await waitTx(
+        this.conn,
+        await this.c.vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]),
+      );
+      const nav = dec.clearValue >> 64n;
+      const free = dec.clearValue & ((1n << 64n) - 1n);
+      this.log(`  keeper: published NAV ${nav.toLocaleString()} AGC, free liquidity ${free.toLocaleString()} AGC`);
+    } catch {
+      this.log('  keeper: NAV snapshot went stale before finalizing (state moved); will retry next pass');
+    }
+  }
+}
+
+/** Reads live prices from AgentPerp's mainnet oracle (public data) to mirror onto testnet/local. */
+export function mainnetOracleSource(rpcUrl: string, oracleV3: Address): PriceSource {
+  return async (marketId) => {
+    const { createPublicClient, http, parseAbi } = await import('viem');
+    const client = createPublicClient({ transport: http(rpcUrl) });
+    try {
+      const [spot, twap] = await client.readContract({
+        address: oracleV3,
+        abi: parseAbi(['function getPrices(uint256) view returns (uint256,uint256,uint256)']),
+        functionName: 'getPrices',
+        args: [BigInt(marketId)],
+      });
+      return { spot, twap };
+    } catch {
+      return null;
+    }
+  };
+}
+
+export const MAINNET_ORACLE_V3: Address = '0xe610f13B9b701EAd414140d047D0C93BFd5e4a8F';
+
+export function fmtSide(isLong: boolean) {
+  return isLong ? 'LONG ' : 'SHORT';
+}

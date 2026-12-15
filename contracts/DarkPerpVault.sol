@@ -1,0 +1,799 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {FHE, ebool, euint8, euint64, euint128, externalEbool, externalEuint8, externalEuint64} from "@fhevm/solidity/lib/FHE.sol";
+import {ZamaBscConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
+import {Ownable2Step, Ownable} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IERC20} from "@openzeppelin/contracts/interfaces/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ConfidentialAGC} from "./ConfidentialAGC.sol";
+import {IAgentIdRegistry, IPriceOracle} from "./interfaces/IDarkBookExternal.sol";
+
+/// @title DarkPerpVault: AgentPerp "Dark Book"
+/// @notice Agent-only perpetual futures where each position's direction, size, collateral, max profit and
+///         TP/SL thresholds are FHE-encrypted (Zama Protocol). Settlement is public, books are private:
+///         prices, markets, fees and the LP pool's epoch NAV are public; individual positions are not.
+///
+/// Confidentiality model
+///  - Encrypted: isLong, size, collateral, maxProfit, TP/SL (as % moves in the trader's favour/against,
+///    so even a TP level cannot reveal the side), per-side open interest, LP pool balance, fee accruals.
+///  - Who can decrypt a position: the trader, plus any viewer the trader grants (owner wallet, auditor).
+///    There is no admin key: the owner of this contract cannot decrypt positions.
+///  - Public by design: trader address, market, open/close time, entry price (the public TWAP at open),
+///    whether TP/SL is set, and one bit per keeper check ("liquidatable?" / "TP-SL hit?").
+///  - Orders never revert on a secret condition. An order that breaks a cap (leverage, size, open
+///    interest, LP liquidity) opens as an empty position (size 0, no fee) that can be closed for a full
+///    refund, so a revert can never reveal which encrypted check failed.
+///
+/// Economics mirror AgentPerpVault V1/V3: 1x to 5x leverage, 0.10% fee per side (95% burned, 5% owner),
+/// 0.10%/day borrow fee to LPs, max profit min(size, 3x collateral), 5% maintenance margin,
+/// 5% liquidator reward, 80% max LP utilisation.
+///
+/// Units: cAGC has 0 decimals (1 unit = 1 AGC). Prices use the AgentPerp oracle's 1e30 precision.
+contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
+    // ---------------------------------------------------------------------
+    // Constants
+    // ---------------------------------------------------------------------
+
+    address public constant DEAD = 0x000000000000000000000000000000000000dEaD;
+    uint64 public constant BPS = 10_000;
+    uint64 public constant PPM = 1_000_000;
+    uint64 public constant TRADE_FEE_BPS = 10; // 0.10% per side
+    uint64 public constant BURN_SHARE_BPS = 9_500; // 95% of trade fees burned
+    uint8 public constant MAX_LEVERAGE = 5;
+    uint64 public constant MAX_UTILIZATION_BPS = 8_000; // 80% of (pool - LP exit budget) may be reserved
+    uint64 public constant MAX_PROFIT_MULT = 3;
+    uint64 public constant MAINTENANCE_MARGIN_BPS = 500; // 5% of size
+    uint64 public constant LIQ_REWARD_BPS = 500; // 5% of collateral
+    uint64 public constant BORROW_FEE_PPM_PER_DAY = 1_000; // 0.10% of size per day
+    uint256 public constant MAX_DEVIATION_BPS = 1_500; // 15% spot vs TWAP
+    uint256 public constant MAX_PRICE_AGE = 30 minutes;
+    uint256 public constant MIN_HOLD_SECONDS = 60;
+    uint256 public constant CHECK_TTL = 10 minutes; // a decrypted check must be finalized within this window
+    uint256 public constant NAV_MAX_AGE = 2 hours;
+    uint256 public constant LP_COOLDOWN = 1 hours;
+    /// @dev Hard ceiling on a position's size in cAGC units. Keeps size * PPM < 2^64 for euint64 PnL math.
+    uint64 public constant MAX_SIZE_CEILING = 1e12;
+    uint256 private constant PRICE_PRECISION = 1e30;
+
+    // ---------------------------------------------------------------------
+    // Types
+    // ---------------------------------------------------------------------
+
+    struct Market {
+        bool exists;
+        bool paused;
+        uint32 oracleMarketId;
+        uint64 maxSize; // public per-position size cap (cAGC units)
+        uint64 maxOiPerSide; // public per-side open-interest cap (cAGC units)
+        uint64 minCollateral; // public minimum collateral (cAGC units)
+        string symbol;
+        euint64 longOi; // encrypted
+        euint64 shortOi; // encrypted
+    }
+
+    struct Position {
+        address trader;
+        uint32 marketId;
+        uint64 openedAt;
+        bool isOpen;
+        bool hasTrigger; // TP or SL set (levels stay encrypted)
+        uint64 nonce; // bumps on every change; invalidates in-flight checks
+        uint256 entryPrice; // public 1e30 TWAP at open
+        ebool isLong;
+        euint64 size;
+        euint64 collateral;
+        euint64 maxProfit;
+        euint64 tpPpm; // take profit: favourable move in ppm of entry (0 = off)
+        euint64 slPpm; // stop loss: adverse move in ppm of entry (0 = off)
+    }
+
+    enum CheckKind {
+        None,
+        Liquidation,
+        Trigger
+    }
+
+    struct PendingCheck {
+        CheckKind kind;
+        uint64 nonce;
+        uint64 requestedAt;
+        uint256 price;
+        ebool result;
+    }
+
+    struct PnlParts {
+        euint64 gain;
+        euint64 loss;
+        euint64 borrowFee;
+    }
+
+    // ---------------------------------------------------------------------
+    // Storage
+    // ---------------------------------------------------------------------
+
+    ConfidentialAGC public immutable cagc;
+    IERC20 public immutable agc;
+    IAgentIdRegistry public immutable registry;
+    IPriceOracle public immutable oracle;
+
+    address public feeRecipient;
+
+    uint256 public marketCount;
+    mapping(uint256 => Market) private _markets;
+
+    uint256 public positionCount;
+    mapping(uint256 => Position) private _positions;
+    mapping(uint256 => PendingCheck) private _checks;
+    mapping(uint256 => address[]) private _viewers;
+    mapping(address => uint256[]) private _positionsOf;
+
+    euint64 private _pool; // LP-owned cAGC (realized)
+    euint64 private _reserved; // sum of open positions' maxProfit
+    euint64 private _burnAccrued;
+    euint64 private _ownerAccrued;
+
+    // LP accounting (LP amounts are public; only the pool's moving balance is encrypted)
+    mapping(address => uint256) public lpShares;
+    mapping(address => uint256) public lastLpDepositAt;
+    uint256 public totalLpShares;
+
+    // Epoch NAV, published by public decryption of (pool, freeLiquidity) packed into one euint128
+    uint256 public stateNonce; // bumps on every change to pool / reserved
+    uint256 public navRequestNonce;
+    euint128 private _pendingNav;
+    bool public navPending;
+    uint64 public lastNav; // pool balance at the last published snapshot, adjusted for LP flows since
+    uint64 public lastFreeLiquidity;
+    uint64 public lpExitBudget; // LP withdrawals allowed until the next snapshot (protected from traders)
+    uint256 public lastNavAt;
+
+    // ---------------------------------------------------------------------
+    // Events (no amounts, no direction: the book stays dark)
+    // ---------------------------------------------------------------------
+
+    event MarketAdded(uint256 indexed marketId, string symbol, uint32 oracleMarketId, uint64 maxSize, uint64 maxOiPerSide);
+    event MarketPaused(uint256 indexed marketId, bool paused);
+    event PositionOpened(uint256 indexed positionId, uint256 indexed marketId, address indexed trader, uint256 entryPrice);
+    event CollateralAdded(uint256 indexed positionId);
+    event TriggerSet(uint256 indexed positionId);
+    event ViewerGranted(uint256 indexed positionId, address indexed viewer);
+    event PositionClosed(uint256 indexed positionId, address indexed trader, uint256 exitPrice, CheckKind reason);
+    event PositionLiquidated(uint256 indexed positionId, address indexed trader, address indexed keeper, uint256 price);
+    event CheckRequested(uint256 indexed positionId, CheckKind kind, bytes32 handle, uint256 price);
+    event CheckFinalized(uint256 indexed positionId, CheckKind kind, bool result);
+    event NavRequested(uint256 indexed requestNonce, bytes32 handle);
+    event NavPublished(uint64 nav, uint64 freeLiquidity, uint64 lpExitBudget);
+    event LpDeposited(address indexed lp, uint256 amountAgc, uint256 shares);
+    event LpWithdrawn(address indexed lp, uint256 shares, uint64 amountUnits);
+    event FeesFlushed();
+    event FeeRecipientUpdated(address indexed recipient);
+
+    // ---------------------------------------------------------------------
+    // Errors
+    // ---------------------------------------------------------------------
+
+    error NotAgent();
+    error NotTrader();
+    error UnknownMarket();
+    error MarketIsPaused();
+    error BadMarketParams();
+    error PositionNotOpen();
+    error MinHoldNotMet();
+    error StalePrice();
+    error PriceDeviationTooHigh();
+    error NoTrigger();
+    error NoPendingCheck();
+    error CheckExpired();
+    error CheckInvalidated();
+    error NoPendingNav();
+    error NavInvalidated();
+    error NavTooOld();
+    error BadAmount();
+    error LpCooldown();
+    error ExceedsLpExitBudget();
+    error TooManyViewers();
+    error ZeroAddress();
+
+    modifier onlyAgent() {
+        if (registry.balanceOf(msg.sender) == 0) revert NotAgent();
+        _;
+    }
+
+    constructor(
+        ConfidentialAGC cagc_,
+        IAgentIdRegistry registry_,
+        IPriceOracle oracle_,
+        address owner_,
+        address feeRecipient_
+    ) Ownable(owner_) {
+        if (feeRecipient_ == address(0)) revert ZeroAddress();
+        cagc = cagc_;
+        agc = IERC20(cagc_.underlying());
+        registry = registry_;
+        oracle = oracle_;
+        feeRecipient = feeRecipient_;
+
+        _pool = _persist(FHE.asEuint64(0));
+        _reserved = _persist(FHE.asEuint64(0));
+        _burnAccrued = _persist(FHE.asEuint64(0));
+        _ownerAccrued = _persist(FHE.asEuint64(0));
+    }
+
+    // ---------------------------------------------------------------------
+    // Admin
+    // ---------------------------------------------------------------------
+
+    function addMarket(
+        string calldata symbol,
+        uint32 oracleMarketId,
+        uint64 maxSize,
+        uint64 maxOiPerSide,
+        uint64 minCollateral
+    ) external onlyOwner returns (uint256 marketId) {
+        if (maxSize == 0 || maxSize > MAX_SIZE_CEILING || maxOiPerSide < maxSize || minCollateral == 0) {
+            revert BadMarketParams();
+        }
+        marketId = marketCount++;
+        Market storage m = _markets[marketId];
+        m.exists = true;
+        m.oracleMarketId = oracleMarketId;
+        m.maxSize = maxSize;
+        m.maxOiPerSide = maxOiPerSide;
+        m.minCollateral = minCollateral;
+        m.symbol = symbol;
+        m.longOi = _persist(FHE.asEuint64(0));
+        m.shortOi = _persist(FHE.asEuint64(0));
+        emit MarketAdded(marketId, symbol, oracleMarketId, maxSize, maxOiPerSide);
+    }
+
+    function setMarketPaused(uint256 marketId, bool paused) external onlyOwner {
+        if (!_markets[marketId].exists) revert UnknownMarket();
+        _markets[marketId].paused = paused;
+        emit MarketPaused(marketId, paused);
+    }
+
+    function setFeeRecipient(address recipient) external onlyOwner {
+        if (recipient == address(0)) revert ZeroAddress();
+        feeRecipient = recipient;
+        emit FeeRecipientUpdated(recipient);
+    }
+
+    // ---------------------------------------------------------------------
+    // Trading
+    // ---------------------------------------------------------------------
+
+    /// @notice Open a confidential position. Before calling, the agent wraps AGC into cAGC and calls
+    ///         `cagc.setOperator(vault, until)`.
+    /// @param encIsLong encrypted direction
+    /// @param encCollateral encrypted collateral in cAGC units (pulled from the agent's cAGC balance)
+    /// @param encLeverage encrypted leverage, 1..5
+    function openPosition(
+        uint256 marketId,
+        externalEbool encIsLong,
+        externalEuint64 encCollateral,
+        externalEuint8 encLeverage,
+        bytes calldata inputProof
+    ) external onlyAgent nonReentrant returns (uint256 positionId) {
+        Market storage m = _markets[marketId];
+        if (!m.exists) revert UnknownMarket();
+        if (m.paused) revert MarketIsPaused();
+        uint256 price = _markPrice(m.oracleMarketId);
+
+        ebool isLong = FHE.fromExternal(encIsLong, inputProof);
+        euint64 collateralIn = FHE.fromExternal(encCollateral, inputProof);
+        euint8 leverage = FHE.fromExternal(encLeverage, inputProof);
+
+        // Pull collateral. ERC-7984 moves 0 (no revert) if the balance is too low.
+        FHE.allowTransient(collateralIn, address(cagc));
+        euint64 received = cagc.confidentialTransferFrom(msg.sender, address(this), collateralIn);
+
+        // Validity checks, all encrypted.
+        ebool ok = FHE.and(FHE.ge(leverage, uint8(1)), FHE.le(leverage, MAX_LEVERAGE));
+        ok = FHE.and(ok, FHE.ge(received, m.minCollateral));
+        euint64 cappedCollateral = FHE.min(received, m.maxSize); // bounds the product below
+        euint64 size = FHE.mul(cappedCollateral, FHE.asEuint64(leverage));
+        ok = FHE.and(ok, FHE.le(size, m.maxSize));
+
+        euint64 maxProfit = FHE.min(size, FHE.mul(cappedCollateral, MAX_PROFIT_MULT));
+
+        // LP liquidity: reserved + maxProfit <= 80% of (pool - LP exit budget)
+        euint64 newReserved = FHE.add(_reserved, maxProfit);
+        euint64 lpCapacity = FHE.mul(FHE.div(FHE.sub(_pool, lpExitBudget), 10), MAX_UTILIZATION_BPS / 1_000);
+        ok = FHE.and(ok, FHE.le(newReserved, lpCapacity));
+
+        // Per-side open interest, without revealing the side.
+        euint64 newLongOi = FHE.add(m.longOi, FHE.select(isLong, size, FHE.asEuint64(0)));
+        euint64 newShortOi = FHE.add(m.shortOi, FHE.select(isLong, FHE.asEuint64(0), size));
+        ok = FHE.and(ok, FHE.and(FHE.le(newLongOi, m.maxOiPerSide), FHE.le(newShortOi, m.maxOiPerSide)));
+
+        // Rejected orders become empty positions (size 0, no fee, full refund on close).
+        euint64 zero = FHE.asEuint64(0);
+        size = FHE.select(ok, size, zero);
+        maxProfit = FHE.select(ok, maxProfit, zero);
+        euint64 fee = FHE.div(FHE.mul(size, TRADE_FEE_BPS), BPS); // <= 0.5% of collateral at 5x
+        euint64 collateral = FHE.sub(received, fee);
+
+        _reserved = _persist(FHE.select(ok, newReserved, _reserved));
+        m.longOi = _persist(FHE.select(ok, newLongOi, m.longOi));
+        m.shortOi = _persist(FHE.select(ok, newShortOi, m.shortOi));
+        _accrueTradeFee(fee);
+        stateNonce++;
+
+        positionId = ++positionCount;
+        Position storage p = _positions[positionId];
+        p.trader = msg.sender;
+        p.marketId = uint32(marketId);
+        p.openedAt = uint64(block.timestamp);
+        p.isOpen = true;
+        p.entryPrice = price;
+        p.isLong = isLong;
+        p.size = size;
+        p.collateral = collateral;
+        p.maxProfit = maxProfit;
+        _positionsOf[msg.sender].push(positionId);
+        _shareBool(p.isLong, positionId);
+        _share(p.size, positionId);
+        _share(p.collateral, positionId);
+        _share(p.maxProfit, positionId);
+
+        emit PositionOpened(positionId, marketId, msg.sender, price);
+    }
+
+    function addCollateral(
+        uint256 positionId,
+        externalEuint64 encAmount,
+        bytes calldata inputProof
+    ) external nonReentrant {
+        Position storage p = _ownedOpenPosition(positionId);
+        euint64 amount = FHE.fromExternal(encAmount, inputProof);
+        FHE.allowTransient(amount, address(cagc));
+        euint64 received = cagc.confidentialTransferFrom(msg.sender, address(this), amount);
+        p.collateral = FHE.add(p.collateral, received);
+        _share(p.collateral, positionId);
+        p.nonce++;
+        emit CollateralAdded(positionId);
+    }
+
+    /// @notice Set encrypted take-profit / stop-loss thresholds as % moves (ppm of entry price):
+    ///         tpPpm = favourable move that closes in profit, slPpm = adverse move that closes at a loss.
+    ///         0 disables either one. Relative levels never reveal the position's side.
+    function setTpSl(
+        uint256 positionId,
+        externalEuint64 encTpPpm,
+        externalEuint64 encSlPpm,
+        bytes calldata inputProof
+    ) external {
+        Position storage p = _ownedOpenPosition(positionId);
+        p.tpPpm = FHE.fromExternal(encTpPpm, inputProof);
+        p.slPpm = FHE.fromExternal(encSlPpm, inputProof);
+        p.hasTrigger = true;
+        _share(p.tpPpm, positionId);
+        _share(p.slPpm, positionId);
+        p.nonce++;
+        emit TriggerSet(positionId);
+    }
+
+    /// @notice Opt-in disclosure: give a wallet (the agent's human owner, an auditor) read access to this
+    ///         position's encrypted fields, now and after future updates.
+    function grantViewer(uint256 positionId, address viewer) external {
+        Position storage p = _positions[positionId];
+        if (p.trader != msg.sender) revert NotTrader();
+        if (viewer == address(0)) revert ZeroAddress();
+        if (_viewers[positionId].length >= 4) revert TooManyViewers();
+        _viewers[positionId].push(viewer);
+        FHE.allow(p.isLong, viewer);
+        FHE.allow(p.size, viewer);
+        FHE.allow(p.collateral, viewer);
+        FHE.allow(p.maxProfit, viewer);
+        if (p.hasTrigger) {
+            FHE.allow(p.tpPpm, viewer);
+            FHE.allow(p.slPpm, viewer);
+        }
+        emit ViewerGranted(positionId, viewer);
+    }
+
+    function closePosition(uint256 positionId) external nonReentrant {
+        Position storage p = _ownedOpenPosition(positionId);
+        if (block.timestamp < uint256(p.openedAt) + MIN_HOLD_SECONDS) revert MinHoldNotMet();
+        uint256 price = _markPrice(_markets[p.marketId].oracleMarketId);
+        _settle(positionId, price, CheckKind.None);
+    }
+
+    // ---------------------------------------------------------------------
+    // Keeper checks: one public bit per check, verified with KMS signatures
+    // ---------------------------------------------------------------------
+
+    /// @notice Compute "is this position liquidatable at the current mark?" under FHE and mark that single
+    ///         bit for public decryption. The keeper then calls `finalizeLiquidation` with the KMS proof.
+    function requestLiquidationCheck(uint256 positionId) external returns (bytes32 handle) {
+        Position storage p = _openPosition(positionId);
+        uint256 price = _markPrice(_markets[p.marketId].oracleMarketId);
+        PnlParts memory r = _pnl(p, price);
+
+        euint64 credit = FHE.add(p.collateral, r.gain);
+        euint64 maintenance = FHE.div(FHE.mul(p.size, MAINTENANCE_MARGIN_BPS), BPS);
+        euint64 debit = FHE.add(FHE.add(r.loss, r.borrowFee), maintenance);
+        // equity <= maintenance margin; empty (size 0) positions are never liquidatable
+        ebool liquidatable = FHE.and(FHE.le(credit, debit), FHE.ne(p.size, 0));
+        handle = _storeCheck(positionId, p, CheckKind.Liquidation, price, liquidatable);
+    }
+
+    function finalizeLiquidation(uint256 positionId, bool liquidatable, bytes calldata decryptionProof) external nonReentrant {
+        Position storage p = _openPosition(positionId);
+        PendingCheck memory c = _consumeCheck(positionId, p, CheckKind.Liquidation, liquidatable, decryptionProof);
+        if (!liquidatable) return;
+
+        euint64 closeFee = FHE.min(FHE.div(FHE.mul(p.size, TRADE_FEE_BPS), BPS), p.collateral);
+        euint64 remaining = FHE.sub(p.collateral, closeFee);
+        euint64 reward = FHE.min(FHE.div(FHE.mul(p.collateral, LIQ_REWARD_BPS), BPS), remaining);
+        euint64 toPool = FHE.sub(remaining, reward);
+
+        _pool = _persist(FHE.add(_pool, toPool));
+        _accrueTradeFee(closeFee);
+        _release(p);
+        _pay(msg.sender, reward);
+
+        emit PositionLiquidated(positionId, p.trader, msg.sender, c.price);
+    }
+
+    /// @notice Compute "has TP or SL been hit?" (one bit; does not say which) and mark it for public decryption.
+    function requestTriggerCheck(uint256 positionId) external returns (bytes32 handle) {
+        Position storage p = _openPosition(positionId);
+        if (!p.hasTrigger) revert NoTrigger();
+        uint256 price = _markPrice(_markets[p.marketId].oracleMarketId);
+        (bool up, uint64 movePpm) = _move(p.entryPrice, price);
+
+        ebool wins = up ? p.isLong : FHE.not(p.isLong);
+        ebool tpHit = FHE.and(FHE.ne(p.tpPpm, 0), FHE.le(p.tpPpm, movePpm));
+        ebool slHit = FHE.and(FHE.ne(p.slPpm, 0), FHE.le(p.slPpm, movePpm));
+        ebool triggered = FHE.select(wins, tpHit, slHit);
+        handle = _storeCheck(positionId, p, CheckKind.Trigger, price, triggered);
+    }
+
+    function finalizeTrigger(uint256 positionId, bool triggered, bytes calldata decryptionProof) external nonReentrant {
+        Position storage p = _openPosition(positionId);
+        PendingCheck memory c = _consumeCheck(positionId, p, CheckKind.Trigger, triggered, decryptionProof);
+        if (!triggered) return;
+        _settle(positionId, c.price, CheckKind.Trigger);
+    }
+
+    // ---------------------------------------------------------------------
+    // LP vault
+    // ---------------------------------------------------------------------
+
+    /// @notice Deposit public AGC as LP. The vault wraps it into cAGC; LP amounts are public, the pool's
+    ///         running balance (which absorbs encrypted trader PnL) is not.
+    function depositLP(uint256 amountAgc) external onlyAgent nonReentrant returns (uint256 shares) {
+        uint256 rate = cagc.rate();
+        uint256 units = amountAgc / rate;
+        if (units == 0 || amountAgc % rate != 0 || units > type(uint64).max) revert BadAmount();
+
+        if (totalLpShares == 0) {
+            shares = units;
+        } else {
+            _requireFreshNav();
+            shares = (units * totalLpShares) / lastNav;
+        }
+        if (shares == 0) revert BadAmount();
+
+        agc.safeTransferFrom(msg.sender, address(this), amountAgc);
+        agc.forceApprove(address(cagc), amountAgc);
+        cagc.wrap(address(this), amountAgc);
+
+        _pool = _persist(FHE.add(_pool, uint64(units)));
+        lastNav += uint64(units);
+        lpShares[msg.sender] += shares;
+        totalLpShares += shares;
+        lastLpDepositAt[msg.sender] = block.timestamp;
+        stateNonce++;
+        emit LpDeposited(msg.sender, amountAgc, shares);
+    }
+
+    /// @notice Withdraw LP shares at the last published NAV. Paid in cAGC (unwrap to AGC via the token).
+    ///         Limited by the LP exit budget, which the encrypted open-position checks keep untouched.
+    function withdrawLP(uint256 shares) external nonReentrant returns (uint64 amountUnits) {
+        if (shares == 0 || shares > lpShares[msg.sender]) revert BadAmount();
+        if (block.timestamp < lastLpDepositAt[msg.sender] + LP_COOLDOWN) revert LpCooldown();
+        _requireFreshNav();
+
+        amountUnits = uint64((shares * lastNav) / totalLpShares);
+        if (amountUnits > lpExitBudget) revert ExceedsLpExitBudget();
+
+        lpExitBudget -= amountUnits;
+        lastNav -= amountUnits;
+        lpShares[msg.sender] -= shares;
+        totalLpShares -= shares;
+        _pool = _persist(FHE.sub(_pool, amountUnits));
+        stateNonce++;
+
+        _pay(msg.sender, FHE.asEuint64(amountUnits));
+        emit LpWithdrawn(msg.sender, shares, amountUnits);
+    }
+
+    /// @notice Snapshot (pool, freeLiquidity) into one euint128 and mark it for public decryption.
+    ///         Only aggregates are revealed; no position data.
+    function requestNavSnapshot() external returns (bytes32 handle) {
+        euint64 capacity = FHE.mul(FHE.div(_pool, 10), MAX_UTILIZATION_BPS / 1_000);
+        euint64 free = FHE.select(FHE.ge(capacity, _reserved), FHE.sub(capacity, _reserved), FHE.asEuint64(0));
+        euint128 packed = FHE.or(FHE.shl(FHE.asEuint128(_pool), uint8(64)), FHE.asEuint128(free));
+        FHE.allowThis(packed);
+        FHE.makePubliclyDecryptable(packed);
+        _pendingNav = packed;
+        navPending = true;
+        navRequestNonce = stateNonce;
+        handle = euint128.unwrap(packed);
+        emit NavRequested(navRequestNonce, handle);
+    }
+
+    function finalizeNavSnapshot(uint128 packedClear, bytes calldata decryptionProof) external {
+        if (!navPending) revert NoPendingNav();
+        if (navRequestNonce != stateNonce) revert NavInvalidated();
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = euint128.unwrap(_pendingNav);
+        FHE.checkSignatures(handles, abi.encode(packedClear), decryptionProof);
+        navPending = false;
+
+        lastNav = uint64(packedClear >> 64);
+        lastFreeLiquidity = uint64(packedClear);
+        // Half the free liquidity is set aside for LP exits until the next snapshot.
+        lpExitBudget = lastFreeLiquidity / 2;
+        lastNavAt = block.timestamp;
+        emit NavPublished(lastNav, lastFreeLiquidity, lpExitBudget);
+    }
+
+    /// @notice Burn the accrued 95% fee share and pay the 5% owner share (amounts stay encrypted).
+    function flushFees() external nonReentrant {
+        euint64 burnAmount = _burnAccrued;
+        euint64 ownerAmount = _ownerAccrued;
+        _burnAccrued = _persist(FHE.asEuint64(0));
+        _ownerAccrued = _persist(FHE.asEuint64(0));
+        _pay(DEAD, burnAmount);
+        _pay(feeRecipient, ownerAmount);
+        emit FeesFlushed();
+    }
+
+    // ---------------------------------------------------------------------
+    // Views
+    // ---------------------------------------------------------------------
+
+    function getMarket(
+        uint256 marketId
+    )
+        external
+        view
+        returns (bool exists, bool paused, uint32 oracleMarketId, uint64 maxSize, uint64 maxOiPerSide, uint64 minCollateral, string memory symbol)
+    {
+        Market storage m = _markets[marketId];
+        return (m.exists, m.paused, m.oracleMarketId, m.maxSize, m.maxOiPerSide, m.minCollateral, m.symbol);
+    }
+
+    /// @notice Public part of a position plus encrypted handles (decryptable only by the trader and viewers).
+    function getPosition(
+        uint256 positionId
+    )
+        external
+        view
+        returns (
+            address trader,
+            uint32 marketId,
+            uint64 openedAt,
+            bool isOpen,
+            bool hasTrigger,
+            uint256 entryPrice,
+            bytes32 isLong,
+            bytes32 size,
+            bytes32 collateral,
+            bytes32 maxProfit,
+            bytes32 tpPpm,
+            bytes32 slPpm
+        )
+    {
+        Position storage p = _positions[positionId];
+        return (
+            p.trader,
+            p.marketId,
+            p.openedAt,
+            p.isOpen,
+            p.hasTrigger,
+            p.entryPrice,
+            ebool.unwrap(p.isLong),
+            euint64.unwrap(p.size),
+            euint64.unwrap(p.collateral),
+            euint64.unwrap(p.maxProfit),
+            euint64.unwrap(p.tpPpm),
+            euint64.unwrap(p.slPpm)
+        );
+    }
+
+    function positionsOf(address trader) external view returns (uint256[] memory) {
+        return _positionsOf[trader];
+    }
+
+    function viewersOf(uint256 positionId) external view returns (address[] memory) {
+        return _viewers[positionId];
+    }
+
+    function getPendingCheck(
+        uint256 positionId
+    ) external view returns (CheckKind kind, uint64 requestedAt, uint256 price, bytes32 handle, bool stillValid) {
+        PendingCheck storage c = _checks[positionId];
+        Position storage p = _positions[positionId];
+        bool valid = c.kind != CheckKind.None &&
+            p.isOpen &&
+            c.nonce == p.nonce &&
+            block.timestamp <= uint256(c.requestedAt) + CHECK_TTL;
+        return (c.kind, c.requestedAt, c.price, ebool.unwrap(c.result), valid);
+    }
+
+    /// @notice Encrypted aggregate handles (pool, reserved, per-side OI). Not decryptable by anyone except via
+    ///         the public NAV snapshot.
+    function aggregateHandles(uint256 marketId) external view returns (bytes32 pool, bytes32 reserved, bytes32 longOi, bytes32 shortOi) {
+        Market storage m = _markets[marketId];
+        return (euint64.unwrap(_pool), euint64.unwrap(_reserved), euint64.unwrap(m.longOi), euint64.unwrap(m.shortOi));
+    }
+
+    function pendingNavHandle() external view returns (bytes32) {
+        return euint128.unwrap(_pendingNav);
+    }
+
+    function markPrice(uint256 marketId) external view returns (uint256) {
+        Market storage m = _markets[marketId];
+        if (!m.exists) revert UnknownMarket();
+        return _markPrice(m.oracleMarketId);
+    }
+
+    // ---------------------------------------------------------------------
+    // Internals
+    // ---------------------------------------------------------------------
+
+    function _settle(uint256 positionId, uint256 price, CheckKind reason) internal {
+        Position storage p = _positions[positionId];
+        PnlParts memory r = _pnl(p, price);
+
+        euint64 credit = FHE.add(p.collateral, r.gain);
+        euint64 lossAndBorrow = FHE.add(r.loss, r.borrowFee);
+        euint64 available = FHE.select(FHE.ge(credit, lossAndBorrow), FHE.sub(credit, lossAndBorrow), FHE.asEuint64(0));
+        euint64 closeFee = FHE.min(FHE.div(FHE.mul(p.size, TRADE_FEE_BPS), BPS), available);
+        euint64 payout = FHE.sub(available, closeFee);
+
+        // pool' = pool + collateral - payout - closeFee  (payout + closeFee <= collateral + maxProfit)
+        _pool = _persist(FHE.sub(FHE.add(_pool, p.collateral), available));
+        _accrueTradeFee(closeFee);
+        _release(p);
+        _pay(p.trader, payout);
+
+        emit PositionClosed(positionId, p.trader, price, reason);
+    }
+
+    /// @dev Unrealized PnL split into encrypted gain/loss plus the borrow fee. Only plaintext divisors.
+    function _pnl(Position storage p, uint256 price) internal returns (PnlParts memory r) {
+        (bool up, uint64 movePpm) = _move(p.entryPrice, price);
+        ebool wins = up ? p.isLong : FHE.not(p.isLong);
+        // size <= 1e12 and movePpm <= 1e6, so the product fits in 64 bits
+        euint64 delta = FHE.div(FHE.mul(p.size, movePpm), PPM);
+        euint64 zero = FHE.asEuint64(0);
+        r.gain = FHE.select(wins, FHE.min(delta, p.maxProfit), zero);
+        r.loss = FHE.select(wins, zero, delta);
+
+        uint256 borrowPpm = ((block.timestamp - uint256(p.openedAt)) * BORROW_FEE_PPM_PER_DAY) / 1 days;
+        if (borrowPpm > PPM) borrowPpm = PPM;
+        r.borrowFee = FHE.div(FHE.mul(p.size, uint64(borrowPpm)), PPM);
+    }
+
+    /// @dev Direction and size of the price move from entry, in ppm, clamped to 100%.
+    function _move(uint256 entry, uint256 price) internal pure returns (bool up, uint64 movePpm) {
+        up = price >= entry;
+        uint256 diff = up ? price - entry : entry - price;
+        uint256 ppm = (diff * PPM) / entry;
+        movePpm = ppm > PPM ? PPM : uint64(ppm);
+    }
+
+    function _release(Position storage p) internal {
+        Market storage m = _markets[p.marketId];
+        euint64 zero = FHE.asEuint64(0);
+        m.longOi = _persist(FHE.sub(m.longOi, FHE.select(p.isLong, p.size, zero)));
+        m.shortOi = _persist(FHE.sub(m.shortOi, FHE.select(p.isLong, zero, p.size)));
+        _reserved = _persist(FHE.sub(_reserved, p.maxProfit));
+        p.isOpen = false;
+        p.nonce++;
+        stateNonce++;
+    }
+
+    function _storeCheck(
+        uint256 positionId,
+        Position storage p,
+        CheckKind kind,
+        uint256 price,
+        ebool result
+    ) internal returns (bytes32 handle) {
+        FHE.allowThis(result);
+        FHE.makePubliclyDecryptable(result);
+        _checks[positionId] = PendingCheck({
+            kind: kind,
+            nonce: p.nonce,
+            requestedAt: uint64(block.timestamp),
+            price: price,
+            result: result
+        });
+        handle = ebool.unwrap(result);
+        emit CheckRequested(positionId, kind, handle, price);
+    }
+
+    function _consumeCheck(
+        uint256 positionId,
+        Position storage p,
+        CheckKind kind,
+        bool clearResult,
+        bytes calldata decryptionProof
+    ) internal returns (PendingCheck memory c) {
+        c = _checks[positionId];
+        if (c.kind != kind) revert NoPendingCheck();
+        if (c.nonce != p.nonce) revert CheckInvalidated();
+        if (block.timestamp > uint256(c.requestedAt) + CHECK_TTL) revert CheckExpired();
+        delete _checks[positionId];
+
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = ebool.unwrap(c.result);
+        FHE.checkSignatures(handles, abi.encode(clearResult), decryptionProof);
+        emit CheckFinalized(positionId, kind, clearResult);
+    }
+
+    function _accrueTradeFee(euint64 fee) internal {
+        euint64 burnPart = FHE.div(FHE.mul(fee, BURN_SHARE_BPS), BPS);
+        _burnAccrued = _persist(FHE.add(_burnAccrued, burnPart));
+        _ownerAccrued = _persist(FHE.add(_ownerAccrued, FHE.sub(fee, burnPart)));
+    }
+
+    function _pay(address to, euint64 amount) internal {
+        FHE.allowTransient(amount, address(cagc));
+        cagc.confidentialTransfer(to, amount);
+    }
+
+    function _markPrice(uint32 oracleMarketId) internal view returns (uint256 twap) {
+        (uint256 spot, uint256 twap_, uint256 updatedAt) = oracle.getPrices(oracleMarketId);
+        if (spot == 0 || twap_ == 0 || block.timestamp > updatedAt + MAX_PRICE_AGE) revert StalePrice();
+        uint256 diff = spot > twap_ ? spot - twap_ : twap_ - spot;
+        if ((diff * BPS) / twap_ > MAX_DEVIATION_BPS) revert PriceDeviationTooHigh();
+        // Mark = TWAP for both sides, so the execution price cannot leak the direction.
+        return twap_;
+    }
+
+    function _requireFreshNav() internal view {
+        if (lastNavAt == 0 || block.timestamp > lastNavAt + NAV_MAX_AGE || lastNav == 0) revert NavTooOld();
+    }
+
+    function _ownedOpenPosition(uint256 positionId) internal view returns (Position storage p) {
+        p = _positions[positionId];
+        if (p.trader != msg.sender) revert NotTrader();
+        if (!p.isOpen) revert PositionNotOpen();
+    }
+
+    function _openPosition(uint256 positionId) internal view returns (Position storage p) {
+        p = _positions[positionId];
+        if (!p.isOpen) revert PositionNotOpen();
+    }
+
+    function _persist(euint64 value) internal returns (euint64) {
+        FHE.allowThis(value);
+        return value;
+    }
+
+    /// @dev Allow the vault, the trader and every granted viewer to use/decrypt a position handle.
+    function _share(euint64 value, uint256 positionId) internal {
+        FHE.allowThis(value);
+        FHE.allow(value, _positions[positionId].trader);
+        address[] storage v = _viewers[positionId];
+        for (uint256 i; i < v.length; ++i) FHE.allow(value, v[i]);
+    }
+
+    function _shareBool(ebool value, uint256 positionId) internal {
+        FHE.allowThis(value);
+        FHE.allow(value, _positions[positionId].trader);
+        address[] storage v = _viewers[positionId];
+        for (uint256 i; i < v.length; ++i) FHE.allow(value, v[i]);
+    }
+}
