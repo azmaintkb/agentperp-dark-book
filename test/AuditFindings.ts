@@ -1,6 +1,6 @@
 // Reproductions for the 2026-12-15 independent review of DarkPerpVault.
 // On 8426d39 every test here demonstrated a finding (see the review report linked from the PR). Tests marked FIXED now assert
-// the fixed behaviour; the others still demonstrate open design-level findings.
+// the fixed behaviour; OPEN / RESIDUAL tests still demonstrate what is left (see README, "Known limits").
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 
@@ -73,14 +73,17 @@ void describe('Audit findings (reproductions)', async function () {
   const cagcBalance = async (wallet: any) =>
     decrypt64(await cagc.read.confidentialBalanceOf([wallet.account.address]), wallet, cagc.address);
 
-  /** Anyone: request + publicly decrypt + finalize a NAV snapshot. Returns (pool, free). */
+  const EPOCH = 3_600;
+  const lpV = () => V(lp);
+
+  /** Anyone: request + publicly decrypt + finalize a NAV snapshot. Returns (pool, withdrawal fill). */
   async function snapshot() {
     await vault.write.requestNavSnapshot();
     const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({
       euint128: (await vault.read.pendingNavHandle()) as Hex,
     });
     await vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]);
-    return { pool: dec.clearValue >> 64n, free: dec.clearValue & ((1n << 64n) - 1n) };
+    return { pool: dec.clearValue >> 64n, fill: dec.clearValue & ((1n << 64n) - 1n) };
   }
 
   beforeEach(async function () {
@@ -100,14 +103,16 @@ void describe('Audit findings (reproductions)', async function () {
     await vault.write.addMarket(['AGCBNB', 0, 1_000_000_000n, 5_000_000_000n, 1_000n]);
     await fundAgent(lp, 'lp', 0n);
     await (await as('TestAGC', agc.address, lp)).write.approve([vault.address, parseEther('5000000')]);
-    await (await V(lp)).write.depositLP([parseEther('5000000')]);
+    await (await lpV()).write.requestDepositLP([parseEther('5000000')]);
+    await snapshot();
+    await (await lpV()).write.claimLp([1n, lp.account.address]);
     await fundAgent(alice, 'alice', parseEther('1000000'));
   });
 
   // ---------------------------------------------------------------- H-1
   void it('H-1 FIXED: a pending NAV request can no longer be overwritten by a third party', async function () {
-    await snapshot(); // fresh NAV at t0
-    await networkHelpers.time.increase(3_601);
+    await (await lpV()).write.requestWithdrawLP([1_000n]);
+    await networkHelpers.time.increase(EPOCH);
 
     // keeper requests and fetches the KMS proof
     await (await V(keeper)).write.requestNavSnapshot();
@@ -118,17 +123,21 @@ void describe('Audit findings (reproductions)', async function () {
     await assert.rejects((await V(bob)).write.requestNavSnapshot());
     assert.equal(await vault.read.pendingNavHandle(), keeperHandle);
     await (await V(keeper)).write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]);
-    await (await V(lp)).write.withdrawLP([1_000n]);
+    await (await lpV()).write.claimLp([2n, lp.account.address]);
+    assert.equal(await cagcBalance(lp), 1_000n);
   });
 
-  void it('H-1b OPEN: any agent can still invalidate a pending NAV with a free 0-collateral open', async function () {
+  void it('H-1b FIXED: a trade between NAV request and finalize no longer voids the proof', async function () {
+    await networkHelpers.time.increase(EPOCH);
+    await push(PRICE);
     await vault.write.requestNavSnapshot();
     const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({
       euint128: (await vault.read.pendingNavHandle()) as Hex,
     });
-    const { id } = await open(alice, true, 0n, 1); // rejected order: no fee, bumps stateNonce
+    const { id } = await open(alice, true, 0n, 1); // free rejected order: used to void the pending NAV
     assert.equal(await sizeOf(id, alice), 0n);
-    await assert.rejects(vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]));
+    await vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]);
+    assert.equal(await vault.read.navPending(), false);
   });
 
   // ---------------------------------------------------------------- H-2
@@ -143,23 +152,44 @@ void describe('Audit findings (reproductions)', async function () {
   });
 
   // ---------------------------------------------------------------- H-3
-  void it('H-3 OPEN: NAV snapshots around single trades reveal size and SIDE of a position to anyone', async function () {
-    const s0 = await snapshot();
-    const { id } = await open(alice, false, 100_000n, 2); // secret: short, size 200k
-    const s1 = await snapshot();
-    // reserved grew by maxProfit = min(size, 3*collateral) -> size for leverage <= 3
-    const inferredMaxProfit = s0.free - s1.free;
-    assert.equal(inferredMaxProfit, 200_000n);
+  void it('H-3 FIXED: NAV can no longer bracket a single trade, and opens are invisible in it', async function () {
+    await open(alice, false, 100_000n, 2); // secret: short, size 200k
+    // same epoch: no second snapshot; next epoch: one trade is not enough to publish
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
+    await networkHelpers.time.increase(EPOCH);
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('NotEnoughActivity'));
 
-    await networkHelpers.time.increase(61);
-    await push(pct(500n)); // price +5%
+    // other agents trade in the same epoch; then the snapshot mixes them all
+    await fundAgent(bob, 'bob', parseEther('1000000'));
+    await push(PRICE);
+    await open(bob, true, 150_000n, 3);
+    await open(bob, false, 50_000n, 1);
+    const s1 = await snapshot();
+    // the snapshot carries the pool and the LP-exit fill only; free liquidity (and so reserved max profit,
+    // which gave away each open's size on 8426d39) is no longer published
+    assert.equal(s1.fill, 0n);
+    assert.equal(s1.pool, 5_000_000n); // opens never move the pool, so nothing about alice's order shows
+  });
+
+  void it('H-3 RESIDUAL: an attacker who pads an epoch with its own known trades can still isolate one close', async function () {
+    const { id } = await open(alice, false, 100_000n, 2); // secret: short 200k
+    await fundAgent(bob, 'bob', parseEther('1000000'));
+    await open(bob, true, 0n, 1);
+    await open(bob, true, 0n, 1);
+    await networkHelpers.time.increase(EPOCH);
+    const s0 = await snapshot();
+    await push(pct(500n)); // +5%
     await (await V(alice)).write.closePosition([id]);
-    const s2 = await snapshot();
-    const poolDelta = s2.pool - s1.pool; // = loss + borrow - gain of the closed position
-    // price went UP and the pool GAINED -> the trader was SHORT; |delta| / 5% -> size
-    assert.ok(poolDelta > 0n);
-    const inferredSize = (poolDelta * 10_000n) / 500n;
-    assert.ok(inferredSize >= 200_000n && inferredSize < 200_100n); // borrow fee adds a few units
+    // bob pads the epoch with two empty orders of his own (PnL 0, known to him), so it reaches 3 trades
+    await open(bob, true, 0n, 1);
+    await open(bob, true, 0n, 1);
+    await networkHelpers.time.increase(EPOCH);
+    const s1 = await snapshot();
+    // the whole pool change is alice's: up move + pool gain -> short, |delta| / 5% -> size
+    const delta = s1.pool - s0.pool;
+    assert.ok(delta > 0n);
+    const inferred = (delta * 10_000n) / 500n;
+    assert.ok(inferred >= 200_000n && inferred < 201_000n);
   });
 
   // ---------------------------------------------------------------- M-1
@@ -200,20 +230,21 @@ void describe('Audit findings (reproductions)', async function () {
   });
 
   // ---------------------------------------------------------------- M-4
-  void it('M-4 OPEN: a trader with a known losing position deposits LP first and recovers part of the loss', async function () {
+  void it('M-4 FIXED (partly): a queued LP deposit is priced after the loss is realized', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // size 500k
-    await snapshot();
-    await push(pct(-1_500n), pct(-1_500n)); // -15%: unrealized loss 75k, invisible to the realized NAV
-    // deposit 5M AGC at the realized NAV that ignores the 75k Alice is about to lose
+    await push(pct(-1_500n), pct(-1_500n)); // -15%: unrealized loss 75k
     await (await as('TestAGC', agc.address, alice)).write.approve([vault.address, parseEther('5000000')]);
-    await (await V(alice)).write.depositLP([parseEther('5000000')]);
+    await (await V(alice)).write.requestDepositLP([parseEther('5000000')]);
     await networkHelpers.time.increase(61);
-    await (await V(alice)).write.closePosition([id]);
+    await push(pct(-1_500n), pct(-1_500n));
+    await (await V(alice)).write.closePosition([id]); // loss goes to the pool BEFORE her deposit executes
+    await networkHelpers.time.increase(24 * EPOCH); // lone-trade epoch: snapshotted after the quiet window
     await snapshot();
+    await (await V(alice)).write.claimLp([2n, alice.account.address]);
     const shares = (await vault.read.lpShares([alice.account.address])) as bigint;
     const value = (shares * ((await vault.read.lastNav()) as bigint)) / ((await vault.read.totalLpShares()) as bigint);
-    // ~half the 75k loss comes straight back to her through her new LP shares
-    assert.ok(value - 5_000_000n > 37_000n, `recovered ${value - 5_000_000n}`);
+    // on 8426d39 she got back ~37.5k of her 75k loss; now her shares are worth what she paid in
+    assert.ok(value <= 5_000_000n, `value ${value}`);
   });
 
   // ---------------------------------------------------------------- M-5
@@ -232,7 +263,7 @@ void describe('Audit findings (reproductions)', async function () {
   // ---------------------------------------------------------------- HCU
   void it('HCU of every FHE entry point stays under 20M / 5M depth', async function () {
     const report: Record<string, { globalHCU: number; maxHCUDepth: number }> = {};
-    const m = async (name: string, hash: Hex) => (report[name] = (await fhevm.computeTransactionHCU(hash)) as any);
+    const m = async (name: string, hash: Hex) => (report[name] = await fhevm.computeTransactionHCU(hash));
     const { id, hash } = await open(alice, true, 100_000n, 5);
     await m('openPosition', hash);
     const enc = await fhevm.client.encryptValues({
@@ -248,9 +279,11 @@ void describe('Audit findings (reproductions)', async function () {
     await networkHelpers.time.increase(61);
     await m('requestLiquidationCheck', await vault.write.requestLiquidationCheck([id]));
     await m('requestTriggerCheck', await vault.write.requestTriggerCheck([id]));
-    await m('requestNavSnapshot', await vault.write.requestNavSnapshot());
+    await (await lpV()).write.requestWithdrawLP([1_000_000n]); // worst case: the snapshot also sizes an LP exit
     await networkHelpers.time.increase(86_400);
+    await m('requestNavSnapshot(+exit)', await vault.write.requestNavSnapshot());
     await m('flushFees', await vault.write.flushFees());
+    await push(PRICE);
     await push(pct(-1_900n));
     await networkHelpers.time.increase(601);
     await vault.write.requestLiquidationCheck([id]);

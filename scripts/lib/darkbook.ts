@@ -282,8 +282,29 @@ export class DarkBookKeeper {
     return { result: dec.clearValue, proof: dec.checkSignaturesArgs.decryptionProof };
   }
 
+  /**
+   * Publish the epoch NAV and settle the queued LP batch. The vault allows one snapshot per epoch, and only when
+   * the epoch mixed several trades (or none), so most calls between epochs are a cheap no-op.
+   * Returns true when a NAV was published.
+   */
   async publishNav() {
-    await waitTx(this.conn, await this.c.vault.write.requestNavSnapshot());
+    const pendingFresh = await this.navRequestStillOpen();
+    if (!pendingFresh) {
+      try {
+        await this.c.vault.simulate.requestNavSnapshot();
+      } catch (err) {
+        const msg = (err as Error).message;
+        const why = msg.includes('EpochNotOver')
+          ? 'this epoch already has a NAV'
+          : msg.includes('NotEnoughActivity')
+            ? 'epoch has too few trades to publish without isolating one'
+            : msg.split('\n')[0];
+        this.log(`  keeper: NAV not due (${why})`);
+        return false;
+      }
+      await waitTx(this.conn, await this.c.vault.write.requestNavSnapshot());
+    }
+    const batch = await this.c.vault.read.pendingBatch();
     const handle = (await this.c.vault.read.pendingNavHandle()) as Hex;
     const dec = await this.conn.fhevm.helpers.decryptPublicUint128WithSignatures({ euint128: handle });
     try {
@@ -291,12 +312,24 @@ export class DarkBookKeeper {
         this.conn,
         await this.c.vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]),
       );
-      const nav = dec.clearValue >> 64n;
-      const free = dec.clearValue & ((1n << 64n) - 1n);
-      this.log(`  keeper: published NAV ${nav.toLocaleString()} AGC, free liquidity ${free.toLocaleString()} AGC`);
     } catch {
-      this.log('  keeper: NAV snapshot went stale before finalizing (state moved); will retry next pass');
+      this.log('  keeper: NAV proof window closed before finalizing; the next pass re-requests the same batch');
+      return false;
     }
+    const nav = dec.clearValue >> 64n;
+    const paid = dec.clearValue & ((1n << 64n) - 1n);
+    this.log(
+      `  keeper: published NAV ${nav.toLocaleString()} AGC, settled LP batch #${batch} (${paid.toLocaleString()} AGC to withdrawers)`,
+    );
+    return true;
+  }
+
+  private async navRequestStillOpen() {
+    if (!(await this.c.vault.read.navPending())) return false;
+    const requestedAt = await this.c.vault.read.navRequestedAt();
+    const ttl = await this.c.vault.read.NAV_REQUEST_TTL();
+    const block = await (await this.conn.viem.getPublicClient()).getBlock();
+    return block.timestamp <= requestedAt + ttl;
   }
 }
 

@@ -85,8 +85,10 @@ const lp = await contractsFor(conn, d, lpWallet);
 await lp.registry.write.register(['lp-agent']);
 await lp.agc.write.faucet();
 await lp.agc.write.approve([vault.address, 10_000_000n * 10n ** 18n]);
-await lp.vault.write.depositLP([10_000_000n * 10n ** 18n]);
-log('LP agent deposited 10,000,000 AGC into the Dark Book pool');
+await lp.vault.write.requestDepositLP([10_000_000n * 10n ** 18n]);
+await keeper.publishNav(); // first epoch NAV settles the queued deposit
+await lp.vault.write.claimLp([1n, lpWallet.account.address]);
+log('LP agent deposited 10,000,000 AGC into the Dark Book pool (queued, settled at the epoch NAV)');
 
 // --- three agents open sealed positions ------------------------------------------
 const alpha = await DarkBookAgent.create(conn, d, alphaW);
@@ -182,8 +184,8 @@ const result = await keeper.runOnce();
 await beta.close(b1);
 log('beta closed its position manually');
 
+await networkHelpers.time.increase(86_400); // next epochs: NAV once per hour, fee flushes at most once a day
 await keeper.publishNav();
-await networkHelpers.time.increase(86_400); // fee flushes are batched (at most one a day)
 await vault.write.flushFees();
 log('Fees flushed: 95% burned, 5% to the fee recipient (amounts stay encrypted)');
 
@@ -197,7 +199,7 @@ for (const [k, v] of Object.entries(balances))
   console.log(`  ${k.padEnd(6)} ${v.toLocaleString()} cAGC (started with 1,000,000)`);
 console.log(`  keeper liquidated ${result.liquidated}, executed ${result.triggered} TP/SL`);
 console.log(
-  `  public NAV: ${(await vault.read.lastNav()).toLocaleString()} AGC, free liquidity ${(await vault.read.lastFreeLiquidity()).toLocaleString()} AGC`,
+  `  public epoch NAV: ${(await vault.read.lastNav()).toLocaleString()} AGC (the only pool figure anyone can see)`,
 );
 
 // --- snapshot for the local web preview -----------------------------------------------
@@ -207,7 +209,7 @@ const snapshot = {
   markets: d.markets.map((m) => ({ ...m, price: prices[m.oracleMarketId].toString() })),
   nav: {
     nav: (await vault.read.lastNav()).toString(),
-    free: (await vault.read.lastFreeLiquidity()).toString(),
+    epoch: Number(await vault.read.lastNavEpoch()),
     at: Number(await vault.read.lastNavAt()),
   },
   openPrices,

@@ -4,7 +4,7 @@
 //
 // Env:
 //   KEEPER_INTERVAL_SECONDS  loop interval (default 60; 0 = run once and exit)
-//   KEEPER_NAV_SECONDS       NAV snapshot interval (default 600)
+//   KEEPER_NAV_SECONDS       how often to try the epoch NAV (default 600; the vault allows one per hour)
 //   MAINNET_RPC_URL          BSC mainnet RPC to mirror AgentPerp V3 oracle prices (testnet/local only)
 //   NYM_ROUTE=1              route this process's HTTP traffic through the Nym mixnet (see nym/)
 import { network } from 'hardhat';

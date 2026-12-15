@@ -88,7 +88,7 @@
 
   <section class="tiles" aria-label="Public pool stats">
     <div class="tile"><div class="k">Pool NAV (public)</div><div class="v" id="nav">–</div><div class="n" id="navAt">epoch snapshot</div></div>
-    <div class="tile"><div class="k">Free liquidity</div><div class="v" id="free">–</div><div class="n">80% cap minus reserved max profit</div></div>
+    <div class="tile"><div class="k">LP entries &amp; exits</div><div class="v">hourly</div><div class="n">queued, settled at the epoch NAV</div></div>
     <div class="tile"><div class="k">Sealed positions</div><div class="v" id="count">–</div><div class="n">side · size · margin encrypted</div></div>
     <div class="tile"><div class="k">Data revealed per check</div><div class="v">1 bit</div><div class="n">liquidatable? / TP-SL hit?</div></div>
   </section>
@@ -120,7 +120,8 @@
           <tr><td>Take-profit / stop-loss</td><td class="yes">encrypted, as % moves</td><td>agent + wallets it grants</td></tr>
           <tr><td>Payouts (cAGC transfers)</td><td class="yes">encrypted</td><td>sender and receiver</td></tr>
           <tr><td>Per-side open interest</td><td class="yes">encrypted</td><td>nobody (caps checked under FHE)</td></tr>
-          <tr><td>Pool NAV and free liquidity</td><td class="no">public per epoch</td><td>everyone</td></tr>
+          <tr><td>Pool NAV</td><td class="no">public, at most hourly, never around a lone trade</td><td>everyone</td></tr>
+          <tr><td>Reserved max profit / free liquidity</td><td class="yes">encrypted</td><td>nobody</td></tr>
         </tbody>
       </table>
       <p class="viewer-note" style="margin-top:10px">No admin key: the contract owner cannot decrypt positions. Orders that break a cap never revert, so a failed check can't leak through an error.</p>
@@ -151,7 +152,6 @@
 
   document.getElementById('nav').textContent = fmt(data.nav.nav) + ' AGC';
   document.getElementById('navAt').textContent = 'published ' + time(data.nav.at);
-  document.getElementById('free').textContent = fmt(data.nav.free) + ' AGC';
   document.getElementById('count').textContent = data.positions.length;
 
   const viewers = [{ key: 'public', label: 'Public' }].concat(

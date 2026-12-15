@@ -79,6 +79,19 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     };
   }
 
+  /** Request, publicly decrypt and finalize an epoch NAV snapshot. Returns (pool, withdrawal fill). */
+  async function publishNav() {
+    await vault.write.requestNavSnapshot();
+    const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({
+      euint128: (await vault.read.pendingNavHandle()) as Hex,
+    });
+    await vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]);
+    return { pool: dec.clearValue >> 64n, fill: dec.clearValue & ((1n << 64n) - 1n) };
+  }
+
+  const EPOCH = 3_600;
+  const lpVault = () => as('DarkPerpVault', vault.address, lp);
+
   async function cagcBalance(wallet: any) {
     const handle = await cagc.read.confidentialBalanceOf([wallet.account.address]);
     return decrypt64(handle, wallet, cagc.address);
@@ -101,11 +114,13 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     // maxSize 1e9 AGC per position, 5e9 per side, min collateral 1,000 AGC
     await vault.write.addMarket(['AGCBNB', 0, 1_000_000_000n, 5_000_000_000n, 1_000n]);
 
-    // LP seeds 5M AGC
+    // LP seeds 5M AGC: queued deposit, settled at the first epoch NAV
     await fundAgent(lp, 'lp', 0n);
     const agcLp = await as('TestAGC', agc.address, lp);
     await agcLp.write.approve([vault.address, parseEther('5000000')]);
-    await (await as('DarkPerpVault', vault.address, lp)).write.depositLP([parseEther('5000000')]);
+    await (await lpVault()).write.requestDepositLP([parseEther('5000000')]);
+    await publishNav();
+    await (await lpVault()).write.claimLp([1n, lp.account.address]);
 
     await fundAgent(alice, 'alice', parseEther('1000000'));
   });
@@ -365,32 +380,75 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     assert.equal(await cagcBalance(alice), 900_000n + 111_600n);
   });
 
-  void it('publishes an aggregate NAV and pays LP withdrawals from the protected exit budget', async function () {
+  void it('settles queued LP deposits and withdrawals together at the next epoch NAV', async function () {
+    assert.equal(await vault.read.lpShares([lp.account.address]), 5_000_000n);
     await open(alice, true, 100_000n, 5); // reserves 300k
-    await vault.write.requestNavSnapshot();
-    const handle = (await vault.read.pendingNavHandle()) as Hex;
-    const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({ euint128: handle });
-    await vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]);
+    await (await lpVault()).write.requestWithdrawLP([1_000_000n]); // shares locked now, paid at the next NAV
+    assert.equal(await vault.read.lpShares([lp.account.address]), 4_000_000n);
+    await fundAgent(bob, 'bob', 0n);
+    await (await as('TestAGC', agc.address, bob)).write.approve([vault.address, parseEther('2000000')]);
+    await (await as('DarkPerpVault', vault.address, bob)).write.requestDepositLP([parseEther('2000000')]);
 
-    assert.equal(await vault.read.lastNav(), 5_000_000n);
-    assert.equal(await vault.read.lastFreeLiquidity(), 4_000_000n - 300_000n);
-    assert.equal(await vault.read.lpExitBudget(), 1_850_000n);
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
+    await networkHelpers.time.increase(24 * EPOCH); // a lone trade is only snapshotted after the quiet window
+    const { pool, fill } = await publishNav();
+    assert.equal(pool, 5_000_000n);
+    assert.equal(fill, 1_000_000n);
 
-    await networkHelpers.time.increase(3_601);
-    const v = await as('DarkPerpVault', vault.address, lp);
-    await assert.rejects(v.write.withdrawLP([2_000_000n])); // above exit budget
-    await v.write.withdrawLP([1_000_000n]);
+    await assert.rejects((await lpVault()).write.claimLp([3n, lp.account.address])); // not settled
+    await (await lpVault()).write.claimLp([2n, lp.account.address]);
+    await (await lpVault()).write.claimLp([2n, bob.account.address]); // anyone can claim; proceeds go to bob
     assert.equal(await cagcBalance(lp), 1_000_000n);
-    assert.equal(await vault.read.lastNav(), 4_000_000n);
+    assert.equal(await vault.read.lpShares([lp.account.address]), 4_000_000n);
+    assert.equal(await vault.read.lpShares([bob.account.address]), 2_000_000n);
+    assert.equal(await vault.read.totalLpShares(), 6_000_000n);
+    assert.equal(await vault.read.lastNav(), 6_000_000n);
+    await assert.rejects((await lpVault()).write.claimLp([2n, lp.account.address])); // nothing left
   });
 
-  void it('rejects a NAV proof once the state has moved on', async function () {
+  void it('fills LP withdrawals pro rata when free liquidity is short, keeping open positions covered', async function () {
+    await open(alice, true, 100_000n, 5); // reserves 300k of max profit
+    await (await lpVault()).write.requestWithdrawLP([5_000_000n]); // everything
+    await networkHelpers.time.increase(24 * EPOCH);
+    const { fill } = await publishNav();
+    assert.equal(fill, 3_700_000n); // 80% of 5M minus 300k reserved
+    await (await lpVault()).write.claimLp([2n, lp.account.address]);
+    assert.equal(await cagcBalance(lp), 3_700_000n);
+    assert.equal(await vault.read.lpShares([lp.account.address]), 1_300_000n); // unfilled shares come back
+    assert.equal(await vault.read.lastNav(), 1_300_000n); // still above the 300k reserved for alice
+  });
+
+  void it('publishes NAV once per epoch and never around a lone trade', async function () {
+    await networkHelpers.time.increase(EPOCH);
+    await pushPrice(PRICE);
+    await open(alice, true, 10_000n, 1);
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('NotEnoughActivity'));
+    await open(alice, false, 20_000n, 2);
+    await open(alice, true, 30_000n, 3);
+    await publishNav(); // three trades mixed into one pool change
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
+    await networkHelpers.time.increase(EPOCH);
+    await publishNav(); // a quiet epoch (no trades) is fine: nothing to leak
+  });
+
+  void it('returns an expired NAV request escrow to the pool and snapshots the batch again', async function () {
+    await (await lpVault()).write.requestWithdrawLP([1_000_000n]);
+    await networkHelpers.time.increase(EPOCH);
     await vault.write.requestNavSnapshot();
-    const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({
+    const stale = await fhevm.helpers.decryptPublicUint128WithSignatures({
       euint128: (await vault.read.pendingNavHandle()) as Hex,
     });
-    await open(alice, true, 10_000n, 1);
-    await assert.rejects(vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]));
+    await assert.rejects(vault.write.requestNavSnapshot()); // proof window still open
+    await networkHelpers.time.increase(601);
+    await assert.rejects(
+      vault.write.finalizeNavSnapshot([stale.clearValue, stale.checkSignaturesArgs.decryptionProof]),
+    );
+    const { pool, fill } = await publishNav(); // same batch, escrow returned first
+    assert.equal(pool, 5_000_000n);
+    assert.equal(fill, 1_000_000n);
+    await (await lpVault()).write.claimLp([2n, lp.account.address]);
+    assert.equal(await cagcBalance(lp), 1_000_000n);
+    assert.equal(await vault.read.lastNav(), 4_000_000n);
   });
 
   void it('keeps the book agent-only', async function () {
