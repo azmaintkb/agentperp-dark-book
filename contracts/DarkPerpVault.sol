@@ -57,10 +57,13 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint256 public constant FEE_FLUSH_INTERVAL = 1 days; // fee flushes batch many trades (no per-trade fee read-out)
     /// @dev NAV is published at most once per fixed epoch, so nobody can bracket a single trade with snapshots.
     uint256 public constant EPOCH_LENGTH = 1 hours;
-    /// @dev An epoch with 1..MIN_EPOCH_TRADES-1 trades is not snapshotted (its pool change would be one trade's PnL)
-    ///      until MAX_QUIET_EPOCHS have passed, so LP exits can't be frozen forever by a quiet book.
+    /// @dev A snapshot whose pool change holds only 1..MIN_EPOCH_TRADES-1 closes/liquidations (its pool change would
+    ///      be one trade's PnL) waits until MAX_QUIET_EPOCHS have passed, so LP flows are delayed by hours at most.
+    ///      Opens don't move the pool and don't count, so a free empty order can't stall LP flows.
     uint256 public constant MIN_EPOCH_TRADES = 3;
-    uint256 public constant MAX_QUIET_EPOCHS = 24;
+    uint256 public constant MAX_QUIET_EPOCHS = 6;
+    /// @dev LP withdrawal batches fill at 100%, 50%, 25%, 12.5% or 0% of their value (review R-1).
+    uint8 public constant FILL_STEPS = 4;
     /// @dev Hard ceiling on a position's size in cAGC units. Keeps size * PPM < 2^64 for euint64 PnL math.
     uint64 public constant MAX_SIZE_CEILING = 1e12;
     uint256 private constant PRICE_PRECISION = 1e30;
@@ -174,7 +177,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint256 public lastNavAt;
     uint256 public lastNavEpoch;
     uint256 public navRequestedAt;
-    uint256 public tradesSinceSnapshot; // opens + closes + liquidations since the last NAV request
+    uint256 public tradesSinceSnapshot; // closes + liquidations (pool-moving events) since the last NAV request
     uint256 public lastFeeFlushAt;
 
     // ---------------------------------------------------------------------
@@ -195,6 +198,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     event NavPublished(uint256 indexed batchId, uint64 nav, uint64 paidUnits);
     event LpDepositRequested(uint256 indexed batchId, address indexed lp, uint256 amountAgc);
     event LpWithdrawRequested(uint256 indexed batchId, address indexed lp, uint256 shares);
+    event LpRequestsCancelled(uint256 indexed batchId, address indexed lp, uint256 depositUnits, uint256 shares);
     event LpClaimed(uint256 indexed batchId, address indexed lp, uint256 sharesIn, uint256 sharesReturned, uint64 paidUnits);
     event FeesFlushed();
     event FeeRecipientUpdated(address indexed recipient);
@@ -356,7 +360,6 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         m.longOi = _persist(FHE.select(ok, newLongOi, m.longOi));
         m.shortOi = _persist(FHE.select(ok, newShortOi, m.shortOi));
         _accrueTradeFee(fee);
-        tradesSinceSnapshot++;
 
         positionId = ++positionCount;
         Position storage p = _positions[positionId];
@@ -526,8 +529,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Queue a withdrawal of LP shares. The shares are locked now and paid at the next epoch NAV, in cAGC
-    ///         (unwrap to AGC via the token). If free liquidity is short, the batch is filled pro rata and the rest
-    ///         of the shares are returned on claim.
+    ///         (unwrap to AGC via the token). If free liquidity is short, the batch is filled at 1/2, 1/4 or 1/8 of
+    ///         its value (pro rata for every LP in it) and the rest of the shares are returned on claim.
     function requestWithdrawLP(uint256 shares) external nonReentrant returns (uint256 batchId) {
         if (shares == 0 || shares > lpShares[msg.sender]) revert BadAmount();
         batchId = currentBatch;
@@ -537,6 +540,27 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         b.withdrawShares += uint64(shares);
         withdrawRequestOf[batchId][msg.sender] += shares;
         emit LpWithdrawRequested(batchId, msg.sender, shares);
+    }
+
+    /// @notice Cancel your LP requests in the batch that is still open (not yet snapshotted). A queued deposit comes
+    ///         back as cAGC (unwrap via the token); queued shares come back to your LP balance.
+    function cancelLpRequests() external nonReentrant {
+        uint256 batchId = currentBatch;
+        LpBatch storage b = _lpBatches[batchId];
+        uint256 d = depositRequestOf[batchId][msg.sender];
+        uint256 w = withdrawRequestOf[batchId][msg.sender];
+        if (d == 0 && w == 0) revert NothingToClaim();
+        if (d != 0) {
+            delete depositRequestOf[batchId][msg.sender];
+            b.depositUnits -= uint64(d);
+            _pay(msg.sender, FHE.asEuint64(uint64(d)));
+        }
+        if (w != 0) {
+            delete withdrawRequestOf[batchId][msg.sender];
+            b.withdrawShares -= uint64(w);
+            lpShares[msg.sender] += w;
+        }
+        emit LpRequestsCancelled(batchId, msg.sender, d, w);
     }
 
     /// @notice Collect the result of a settled batch for `lp`: new shares for a deposit, cAGC plus any unfilled
@@ -569,8 +593,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Close the current LP batch and snapshot (pool, withdrawal fill) into one euint128 for public
-    ///         decryption. Allowed once per epoch, and only when the epoch's pool change mixes several trades (or
-    ///         none), so the published NAV never isolates one position's PnL. Only aggregates are revealed.
+    ///         decryption. Allowed once per epoch, and only when the pool change since the last snapshot mixes
+    ///         several closes/liquidations (or none), or MAX_QUIET_EPOCHS have passed. Only aggregates are revealed.
     function requestNavSnapshot() external returns (bytes32 handle) {
         if (navPending) {
             // A pending request can't be replaced while its proof window is open: a new handle would void the
@@ -592,12 +616,14 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         euint64 pool = _pool;
         euint64 fill = FHE.asEuint64(0);
         if (b.withdrawShares != 0) {
-            // fill = min(value of the queued shares, free liquidity). Paying at most the free liquidity keeps
-            // pool >= reserved max profit, so the pool stays solvent for every open position.
+            // fill = the largest of want, want/2, want/4, want/8 (or 0) that fits in free liquidity. Paying at most
+            // the free liquidity keeps pool >= reserved max profit, so every open position stays covered. The
+            // coarse steps matter: an exact min(want, free) would publish free liquidity, and so reserved max
+            // profit, whenever the queue is larger than it (review R-1). Now only a factor-of-2 bracket leaks.
             euint64 capacity = FHE.mul(FHE.div(pool, 10), MAX_UTILIZATION_BPS / 1_000);
             euint64 free = FHE.select(FHE.ge(capacity, _reserved), FHE.sub(capacity, _reserved), FHE.asEuint64(0));
             euint128 want = FHE.div(FHE.mul(FHE.asEuint128(pool), uint128(b.withdrawShares)), uint128(totalLpShares));
-            fill = FHE.min(FHE.asEuint64(want), free);
+            fill = _quantizedFill(FHE.asEuint64(want), free);
             _pool = _persist(FHE.sub(pool, fill)); // escrowed until finalize (or returned if the request expires)
         }
         _navEscrow = _persist(fill);
@@ -892,6 +918,15 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         uint256 dev = (diff * BPS + twap_ - 1) / twap_;
         if (dev > MAX_DEVIATION_BPS) revert PriceDeviationTooHigh();
         return (twap_, uint64(dev));
+    }
+
+    /// @dev Largest of want >> 0..3 that is <= free, else 0. Shifts and compares only (cheap, shallow).
+    function _quantizedFill(euint64 want, euint64 free) internal returns (euint64 fill) {
+        fill = FHE.asEuint64(0);
+        for (uint8 k = FILL_STEPS; k > 0; --k) {
+            euint64 step = FHE.shr(want, k - 1);
+            fill = FHE.select(FHE.le(step, free), step, fill);
+        }
     }
 
     function _ceilDiv(uint256 a, uint256 b) internal pure returns (uint256) {

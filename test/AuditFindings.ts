@@ -153,36 +153,40 @@ void describe('Audit findings (reproductions)', async function () {
 
   // ---------------------------------------------------------------- H-3
   void it('H-3 FIXED: NAV can no longer bracket a single trade, and opens are invisible in it', async function () {
-    await open(alice, false, 100_000n, 2); // secret: short, size 200k
-    // same epoch: no second snapshot; next epoch: one trade is not enough to publish
+    const { id } = await open(alice, false, 100_000n, 2); // secret: short, size 200k
+    await fundAgent(bob, 'bob', parseEther('1000000'));
+    const b1 = await open(bob, true, 150_000n, 3);
+    const b2 = await open(bob, false, 50_000n, 1);
+    // same epoch: no second snapshot
     await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
     await networkHelpers.time.increase(EPOCH);
-    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('NotEnoughActivity'));
+    const s0 = await snapshot(); // opens don't move the pool and free liquidity isn't published
+    assert.equal(s0.pool, 5_000_000n);
+    assert.equal(s0.fill, 0n);
 
-    // other agents trade in the same epoch; then the snapshot mixes them all
-    await fundAgent(bob, 'bob', parseEther('1000000'));
-    await push(PRICE);
-    await open(bob, true, 150_000n, 3);
-    await open(bob, false, 50_000n, 1);
-    const s1 = await snapshot();
-    // the snapshot carries the pool and the LP-exit fill only; free liquidity (and so reserved max profit,
-    // which gave away each open's size on 8426d39) is no longer published
-    assert.equal(s1.fill, 0n);
-    assert.equal(s1.pool, 5_000_000n); // opens never move the pool, so nothing about alice's order shows
+    await push(pct(500n));
+    await (await V(alice)).write.closePosition([id]);
+    await networkHelpers.time.increase(EPOCH);
+    // one close is not enough to publish: the pool change would be exactly alice's PnL
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('NotEnoughActivity'));
+    await push(pct(500n));
+    await (await V(bob)).write.closePosition([b1.id]);
+    await (await V(bob)).write.closePosition([b2.id]);
+    await snapshot(); // three closes mixed into one pool change
   });
 
   void it('H-3 RESIDUAL: an attacker who pads an epoch with its own known trades can still isolate one close', async function () {
     const { id } = await open(alice, false, 100_000n, 2); // secret: short 200k
     await fundAgent(bob, 'bob', parseEther('1000000'));
-    await open(bob, true, 0n, 1);
-    await open(bob, true, 0n, 1);
+    const pad1 = await open(bob, true, 0n, 1);
+    const pad2 = await open(bob, true, 0n, 1);
     await networkHelpers.time.increase(EPOCH);
     const s0 = await snapshot();
     await push(pct(500n)); // +5%
     await (await V(alice)).write.closePosition([id]);
-    // bob pads the epoch with two empty orders of his own (PnL 0, known to him), so it reaches 3 trades
-    await open(bob, true, 0n, 1);
-    await open(bob, true, 0n, 1);
+    // bob pads the epoch with two empty positions of his own (PnL 0, known to him), so it reaches 3 closes
+    await (await V(bob)).write.closePosition([pad1.id]);
+    await (await V(bob)).write.closePosition([pad2.id]);
     await networkHelpers.time.increase(EPOCH);
     const s1 = await snapshot();
     // the whole pool change is alice's: up move + pool gain -> short, |delta| / 5% -> size
@@ -310,5 +314,53 @@ void describe('Audit findings (reproductions)', async function () {
       console.log(`      ${k.padEnd(26)} HCU=${v.globalHCU} depth=${v.maxHCUDepth}`);
       assert.ok(v.globalHCU < 20_000_000 && v.maxHCUDepth < 5_000_000);
     }
+  });
+
+  // ---------------------------------------------------------------- PR 2 re-review
+  void it('R-1 FIXED: an exit queue larger than free liquidity fills in coarse steps, so reserved stays hidden', async function () {
+    await open(alice, false, 100_000n, 2); // secret: maxProfit 200k
+    const shares = (await vault.read.lpShares([lp.account.address])) as bigint;
+    await (await lpV()).write.requestWithdrawLP([shares]); // want = whole pool (5M) > free (3.8M)
+    await networkHelpers.time.increase(EPOCH);
+    const s = await snapshot();
+    // on ee6ecdb the fill was exactly free, so reserved = 0.8 x pool - fill = 200k leaked; now the fill is
+    // want/2 and only says "free is between 2.5M and 5M"
+    assert.equal(s.fill, 2_500_000n);
+    assert.notEqual((s.pool / 10n) * 8n - s.fill, 200_000n);
+    await (await lpV()).write.claimLp([2n, lp.account.address]);
+    assert.equal(await cagcBalance(lp), 2_500_000n);
+    assert.equal(await vault.read.lpShares([lp.account.address]), 2_500_000n);
+  });
+
+  void it('R-2 FIXED: empty orders no longer stall LP flows; a lone close delays them by 6 epochs at most', async function () {
+    await fundAgent(bob, 'bob', parseEther('1000000'));
+    const pad = await open(bob, true, 0n, 1); // an open doesn't count
+    await (await lpV()).write.requestWithdrawLP([1_000n]);
+    await networkHelpers.time.increase(EPOCH);
+    await snapshot();
+
+    await push(PRICE);
+    await (await V(bob)).write.closePosition([pad.id]); // a close does: n = 1
+    const e0 = (await vault.read.lastNavEpoch()) as bigint;
+    await networkHelpers.time.increaseTo((e0 + 5n) * BigInt(EPOCH));
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('NotEnoughActivity'));
+    await networkHelpers.time.increaseTo((e0 + 6n) * BigInt(EPOCH));
+    await snapshot(); // was 24 epochs on ee6ecdb
+  });
+
+  void it('R-3 RESIDUAL: a lone round trip on a quiet book is published after 6 epochs, revealing side and size', async function () {
+    await networkHelpers.time.increase(EPOCH);
+    const s0 = await snapshot();
+    await push(PRICE);
+    const { id } = await open(alice, false, 100_000n, 2); // secret: short 200k
+    await networkHelpers.time.increase(61);
+    await push(pct(500n)); // +5%
+    await (await V(alice)).write.closePosition([id]); // n = 1 (< 3)
+    await networkHelpers.time.increase(6 * EPOCH);
+    const s1 = await snapshot();
+    const delta = s1.pool - s0.pool; // > 0 after an up move -> short
+    assert.ok(delta > 0n);
+    const size = (delta * 10_000n) / 500n;
+    assert.ok(size >= 200_000n && size < 200_100n, `size ${size}`);
   });
 });

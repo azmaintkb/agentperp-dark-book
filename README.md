@@ -12,18 +12,18 @@ AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts
 
 ## What is encrypted, and who can decrypt it
 
-| Data                                        | On-chain                                       | Who can decrypt                      |
-| ------------------------------------------- | ---------------------------------------------- | ------------------------------------ |
-| Agent address, market, open/close time      | public                                         | everyone                             |
-| Entry price (oracle TWAP at open)           | public                                         | everyone                             |
-| Direction (long/short)                      | `ebool`                                        | the agent + wallets it grants        |
-| Size, leverage, collateral, max profit      | `euint64`                                      | the agent + wallets it grants        |
-| Take-profit / stop-loss                     | `euint64`, as **% moves** from entry           | the agent + wallets it grants        |
-| Payouts, fees (cAGC transfers)              | ERC-7984 encrypted amounts                     | sender and receiver                  |
-| Per-side open interest                      | `euint64`                                      | nobody (caps are enforced under FHE) |
-| LP pool NAV                                 | public, at most hourly (see below)             | everyone                             |
-| Reserved max profit / free liquidity        | `euint64`                                      | nobody                               |
-| "Is #N liquidatable?" / "Did #N hit TP-SL?" | 1 bit, publicly decrypted when a keeper checks | everyone                             |
+| Data                                        | On-chain                                       | Who can decrypt                          |
+| ------------------------------------------- | ---------------------------------------------- | ---------------------------------------- |
+| Agent address, market, open/close time      | public                                         | everyone                                 |
+| Entry price (oracle TWAP at open)           | public                                         | everyone                                 |
+| Direction (long/short)                      | `ebool`                                        | the agent + wallets it grants            |
+| Size, leverage, collateral, max profit      | `euint64`                                      | the agent + wallets it grants            |
+| Take-profit / stop-loss                     | `euint64`, as **% moves** from entry           | the agent + wallets it grants            |
+| Payouts, fees (cAGC transfers)              | ERC-7984 encrypted amounts                     | sender and receiver                      |
+| Per-side open interest                      | `euint64`                                      | nobody (caps are enforced under FHE)     |
+| LP pool NAV                                 | public, at most hourly (see below)             | everyone                                 |
+| Reserved max profit / free liquidity        | `euint64`                                      | nobody (an LP exit bounds it, see below) |
+| "Is #N liquidatable?" / "Did #N hit TP-SL?" | 1 bit, publicly decrypted when a keeper checks | everyone                                 |
 
 - **No master key.** The contract owner has no ACL access to positions.
 - **Opt-in disclosure.** `grantViewer(positionId, wallet)` gives an agent's human owner, or an auditor, read access.
@@ -51,13 +51,14 @@ AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts
   80% max LP utilisation.
 - **LP side**: LPs queue deposits (public AGC) and withdrawals (shares) with `requestDepositLP` /
   `requestWithdrawLP`. Once per hour (epoch) anyone can call `requestNavSnapshot`, which closes the batch and
-  publicly decrypts the pool balance together with the batch's withdrawal fill (one `euint128`). The fill is
-  `min(value of queued shares, free liquidity)`, computed under FHE and escrowed out of the pool at request time, so
-  LP exits can never take funds reserved for open positions' max profit. `finalizeNavSnapshot` settles the whole
-  batch at that NAV (withdrawals pro rata if liquidity is short) and LPs collect with `claimLp`.
-- **Epoch NAV rules**: one snapshot per hour; an epoch with 1 or 2 trades is not snapshotted (its pool change would
-  be one trade's PnL) until 24 quiet epochs pass, so LP exits can't be frozen forever. Opens never move the pool and
-  free liquidity is no longer published, so a NAV never shows an open's size.
+  publicly decrypts the pool balance together with the batch's withdrawal fill (one `euint128`). The fill is the
+  largest of 100%, 50%, 25% or 12.5% of the queued shares' value that fits in free liquidity (else 0), computed under
+  FHE and escrowed out of the pool at request time, so LP exits can never take funds reserved for open positions'
+  max profit. `finalizeNavSnapshot` settles the whole batch at that NAV and LPs collect with `claimLp` (unfilled
+  shares come back). Requests in the batch that is still open can be cancelled with `cancelLpRequests`.
+- **Epoch NAV rules**: one snapshot per hour. If only 1 or 2 closes/liquidations happened since the last snapshot,
+  the snapshot waits (its pool change would be one trade's PnL), for 6 epochs at most. Opens never move the pool, so
+  they neither count nor show up, and free liquidity is not published.
 - **`MirrorPriceOracle`**: testnet-only. The keeper mirrors AgentPerp's live mainnet oracle prices, so testnet trades
   use real prices. On mainnet the vault points at the real AgentPerp oracle V3.
 - **`TestAgentRegistry` / `TestAGC`**: testnet-only, so judges can self-register as an agent and get test AGC.
@@ -83,6 +84,11 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   one trade, but an attacker can pad an epoch with its own empty orders (whose PnL it knows) and read the one other
   close from the pool change. Encrypted noise on the NAV (`FHE.randEuint64`) would close this, at the cost of slightly
   noisy LP pricing. Tested in `test/AuditFindings.ts` ("H-3 RESIDUAL").
+- **Quiet book (review R-3, residual)**: when a lone close stays alone for 6 epochs, the snapshot is published anyway
+  and shows that close's side and size, as in H-3. This is the price of keeping LP flows live. Tested ("R-3 RESIDUAL").
+- **LP exit fill (review R-1)**: a withdrawal batch larger than free liquidity fills in factor-of-2 steps, so it tells
+  everyone which bracket free liquidity is in (for example "between 2.5M and 5M"), at most once an hour. An exact fill
+  would have published reserved max profit outright.
 - **OI-cap probing (M-5, open)**: an agent can probe the encrypted per-side OI cap with its own orders and learn
   which side is crowded in a market with a tight cap. Keep `maxOiPerSide` well above `maxSize`.
 - **Liveness**: checks and NAV snapshots are two-step (request, then finalize with a KMS proof within 10 minutes).
@@ -108,7 +114,7 @@ comparison, bypass checks, latency with and without the mixnet). It needs a norm
 
 ```bash
 npm install
-npm test                 # 31 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
+npm test                 # 35 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
 npm run demo             # 3 agents, liquidation, TP, NAV; writes web-preview/demo-snapshot.json
 npm run preview          # http://localhost:8765, the Dark Book page on the demo data
 npm run nym:report       # Nym routing report (needs internet)

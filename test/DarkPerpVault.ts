@@ -406,29 +406,54 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await assert.rejects((await lpVault()).write.claimLp([2n, lp.account.address])); // nothing left
   });
 
-  void it('fills LP withdrawals pro rata when free liquidity is short, keeping open positions covered', async function () {
+  void it('fills LP withdrawals in coarse steps when free liquidity is short, keeping positions covered', async function () {
     await open(alice, true, 100_000n, 5); // reserves 300k of max profit
     await (await lpVault()).write.requestWithdrawLP([5_000_000n]); // everything
-    await networkHelpers.time.increase(24 * EPOCH);
+    await networkHelpers.time.increase(EPOCH);
     const { fill } = await publishNav();
-    assert.equal(fill, 3_700_000n); // 80% of 5M minus 300k reserved
+    assert.equal(fill, 2_500_000n); // free = 3.7M < 5M wanted -> the 50% step
     await (await lpVault()).write.claimLp([2n, lp.account.address]);
-    assert.equal(await cagcBalance(lp), 3_700_000n);
-    assert.equal(await vault.read.lpShares([lp.account.address]), 1_300_000n); // unfilled shares come back
-    assert.equal(await vault.read.lastNav(), 1_300_000n); // still above the 300k reserved for alice
+    assert.equal(await cagcBalance(lp), 2_500_000n);
+    assert.equal(await vault.read.lpShares([lp.account.address]), 2_500_000n); // unfilled shares come back
+    assert.equal(await vault.read.lastNav(), 2_500_000n); // still above the 300k reserved for alice
   });
 
-  void it('publishes NAV once per epoch and never around a lone trade', async function () {
+  void it('lets an LP cancel requests in the batch that is still open', async function () {
+    await fundAgent(bob, 'bob', 0n);
+    await (await as('TestAGC', agc.address, bob)).write.approve([vault.address, parseEther('2000000')]);
+    const vBob = await as('DarkPerpVault', vault.address, bob);
+    await vBob.write.requestDepositLP([parseEther('2000000')]);
+    await (await lpVault()).write.requestWithdrawLP([1_000_000n]);
+    await vBob.write.cancelLpRequests();
+    await (await lpVault()).write.cancelLpRequests();
+    assert.equal(await cagcBalance(bob), 2_000_000n); // deposit returned as cAGC
+    assert.equal(await vault.read.lpShares([lp.account.address]), 5_000_000n);
+    await assert.rejects(vBob.write.cancelLpRequests()); // nothing left
+    await networkHelpers.time.increase(EPOCH);
+    await publishNav();
+    assert.equal(await vault.read.lastNav(), 5_000_000n);
+    assert.equal(await vault.read.totalLpShares(), 5_000_000n);
+  });
+
+  void it('publishes NAV once per epoch and never around a lone close', async function () {
+    const ids = [
+      (await open(alice, true, 10_000n, 1)).id,
+      (await open(alice, false, 20_000n, 2)).id,
+      (await open(alice, true, 30_000n, 3)).id,
+    ];
     await networkHelpers.time.increase(EPOCH);
     await pushPrice(PRICE);
-    await open(alice, true, 10_000n, 1);
+    const v = await as('DarkPerpVault', vault.address, alice);
+    await v.write.closePosition([ids[0]]);
     await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('NotEnoughActivity'));
-    await open(alice, false, 20_000n, 2);
-    await open(alice, true, 30_000n, 3);
-    await publishNav(); // three trades mixed into one pool change
+    await v.write.closePosition([ids[1]]);
+    await v.write.closePosition([ids[2]]);
+    await publishNav(); // three closes mixed into one pool change
     await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
     await networkHelpers.time.increase(EPOCH);
-    await publishNav(); // a quiet epoch (no trades) is fine: nothing to leak
+    await pushPrice(PRICE);
+    await open(alice, true, 10_000n, 1); // opens don't move the pool, so they don't hold a snapshot back
+    await publishNav();
   });
 
   void it('returns an expired NAV request escrow to the pool and snapshots the batch again', async function () {
