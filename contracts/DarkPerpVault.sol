@@ -64,6 +64,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint256 public constant MAX_QUIET_EPOCHS = 6;
     /// @dev LP withdrawal batches fill at 100%, 50%, 25%, 12.5% or 0% of their value (review R-1).
     uint8 public constant FILL_STEPS = 4;
+    /// @dev Upper bound for the flat, public per-order fee (see `orderFeeAgc`).
+    uint256 public constant MAX_ORDER_FEE_AGC = 1_000 ether;
     /// @dev Hard ceiling on a position's size in cAGC units. Keeps size * PPM < 2^64 for euint64 PnL math.
     uint64 public constant MAX_SIZE_CEILING = 1e12;
     uint256 private constant PRICE_PRECISION = 1e30;
@@ -144,6 +146,10 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     IPriceOracle public immutable oracle;
 
     address public feeRecipient;
+    /// @notice Flat fee in public AGC that every order pays, accepted or not (95% burned, 5% to the fee recipient).
+    ///         Orders that break a cap still can't revert, but they are no longer free, so empty orders can't be
+    ///         spammed to pad an epoch's NAV or to stall LP flows. Every order pays the same, so it reveals nothing.
+    uint256 public orderFeeAgc = 10 ether;
 
     uint256 public marketCount;
     mapping(uint256 => Market) private _markets;
@@ -202,6 +208,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     event LpClaimed(uint256 indexed batchId, address indexed lp, uint256 sharesIn, uint256 sharesReturned, uint64 paidUnits);
     event FeesFlushed();
     event FeeRecipientUpdated(address indexed recipient);
+    event OrderFeeUpdated(uint256 orderFeeAgc);
 
     // ---------------------------------------------------------------------
     // Errors
@@ -293,6 +300,12 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         emit MarketPaused(marketId, paused);
     }
 
+    function setOrderFee(uint256 feeAgc) external onlyOwner {
+        if (feeAgc > MAX_ORDER_FEE_AGC) revert BadAmount();
+        orderFeeAgc = feeAgc;
+        emit OrderFeeUpdated(feeAgc);
+    }
+
     function setFeeRecipient(address recipient) external onlyOwner {
         if (recipient == address(0)) revert ZeroAddress();
         feeRecipient = recipient;
@@ -303,8 +316,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     // Trading
     // ---------------------------------------------------------------------
 
-    /// @notice Open a confidential position. Before calling, the agent wraps AGC into cAGC and calls
-    ///         `cagc.setOperator(vault, until)`.
+    /// @notice Open a confidential position. Before calling, the agent wraps AGC into cAGC, calls
+    ///         `cagc.setOperator(vault, until)` and approves the vault for the flat `orderFeeAgc` in AGC.
     /// @param encIsLong encrypted direction
     /// @param encCollateral encrypted collateral in cAGC units (pulled from the agent's cAGC balance)
     /// @param encLeverage encrypted leverage, 1..5
@@ -319,6 +332,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         if (!m.exists) revert UnknownMarket();
         if (m.paused) revert MarketIsPaused();
         (uint256 price, uint64 spreadBps) = _markPriceAndSpread(m.oracleMarketId);
+        _chargeOrderFee();
 
         ebool isLong = FHE.fromExternal(encIsLong, inputProof);
         euint64 collateralIn = FHE.fromExternal(encCollateral, inputProof);
@@ -373,10 +387,12 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         p.collateral = collateral;
         p.maxProfit = maxProfit;
         _positionsOf[msg.sender].push(positionId);
-        _shareBool(p.isLong, positionId);
-        _share(p.size, positionId);
-        _share(p.collateral, positionId);
-        _share(p.maxProfit, positionId);
+        // A new position has no viewers yet: only the vault and the trader get access.
+        FHE.allowThis(isLong);
+        FHE.allow(isLong, msg.sender);
+        _shareNew(size);
+        _shareNew(collateral);
+        _shareNew(maxProfit);
 
         emit PositionOpened(positionId, marketId, msg.sender, price);
     }
@@ -762,25 +778,12 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         return (c.requestedAt, c.price, ebool.unwrap(c.result), _isValidCheck(c, _positions[positionId]));
     }
 
-    /// @notice Encrypted aggregate handles (pool, reserved, per-side OI). Not decryptable by anyone except via
-    ///         the public NAV snapshot.
-    function aggregateHandles(uint256 marketId) external view returns (bytes32 pool, bytes32 reserved, bytes32 longOi, bytes32 shortOi) {
-        Market storage m = _markets[marketId];
-        return (euint64.unwrap(_pool), euint64.unwrap(_reserved), euint64.unwrap(m.longOi), euint64.unwrap(m.shortOi));
-    }
-
     function lpBatch(uint256 batchId) external view returns (LpBatch memory) {
         return _lpBatches[batchId];
     }
 
     function pendingNavHandle() external view returns (bytes32) {
         return euint128.unwrap(_pendingNav);
-    }
-
-    function markPrice(uint256 marketId) external view returns (uint256) {
-        Market storage m = _markets[marketId];
-        if (!m.exists) revert UnknownMarket();
-        return _markPrice(m.oracleMarketId);
     }
 
     // ---------------------------------------------------------------------
@@ -894,6 +897,15 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
             block.timestamp <= uint256(c.requestedAt) + CHECK_TTL;
     }
 
+    /// @dev Public flat fee, same for every order: 95% burned, 5% to the fee recipient.
+    function _chargeOrderFee() internal {
+        uint256 fee = orderFeeAgc;
+        if (fee == 0) return;
+        uint256 burnPart = (fee * BURN_SHARE_BPS) / BPS;
+        agc.safeTransferFrom(msg.sender, DEAD, burnPart);
+        agc.safeTransferFrom(msg.sender, feeRecipient, fee - burnPart);
+    }
+
     function _accrueTradeFee(euint64 fee) internal {
         euint64 burnPart = FHE.div(FHE.mul(fee, BURN_SHARE_BPS), BPS);
         _burnAccrued = _persist(FHE.add(_burnAccrued, burnPart));
@@ -957,10 +969,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         for (uint256 i; i < v.length; ++i) FHE.allow(value, v[i]);
     }
 
-    function _shareBool(ebool value, uint256 positionId) internal {
+    function _shareNew(euint64 value) internal {
         FHE.allowThis(value);
-        FHE.allow(value, _positions[positionId].trader);
-        address[] storage v = _viewers[positionId];
-        for (uint256 i; i < v.length; ++i) FHE.allow(value, v[i]);
+        FHE.allow(value, msg.sender);
     }
 }

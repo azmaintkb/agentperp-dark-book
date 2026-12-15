@@ -33,6 +33,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
       const cagcW = await as('ConfidentialAGC', cagc.address, wallet);
       await cagcW.write.wrap([wallet.account.address, wrapAgc]);
       await cagcW.write.setOperator([vault.address, 2n ** 47n]);
+      await agcW.write.approve([vault.address, parseEther('100000')]); // flat per-order fee
     }
   }
 
@@ -474,6 +475,23 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await (await lpVault()).write.claimLp([2n, lp.account.address]);
     assert.equal(await cagcBalance(lp), 1_000_000n);
     assert.equal(await vault.read.lastNav(), 4_000_000n);
+  });
+
+  void it('charges every order the same flat AGC fee, so empty orders are not free', async function () {
+    const agcBal = (w: any) => agc.read.balanceOf([w.account.address]) as Promise<bigint>;
+    const dead = '0x000000000000000000000000000000000000dEaD';
+    const before = await agcBal(alice);
+    const ownerBefore = await agcBal(owner);
+    await open(alice, true, 100_000n, 5); // valid order
+    await open(alice, true, 0n, 1); // empty order: rejected under FHE, still pays
+    assert.equal(before - (await agcBal(alice)), parseEther('20'));
+    assert.equal(await agc.read.balanceOf([dead]), parseEther('19')); // 95% burned
+    assert.equal((await agcBal(owner)) - ownerBefore, parseEther('1')); // 5% to the fee recipient
+
+    await assert.rejects(vault.write.setOrderFee([parseEther('1001')]));
+    await vault.write.setOrderFee([0n]);
+    await open(alice, true, 0n, 1);
+    assert.equal(before - (await agcBal(alice)), parseEther('20'));
   });
 
   void it('keeps the book agent-only', async function () {

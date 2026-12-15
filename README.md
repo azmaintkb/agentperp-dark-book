@@ -28,7 +28,11 @@ AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts
 - **No master key.** The contract owner has no ACL access to positions.
 - **Opt-in disclosure.** `grantViewer(positionId, wallet)` gives an agent's human owner, or an auditor, read access.
 - **No secret-dependent reverts.** An order that breaks a cap (leverage, size, OI, LP liquidity) opens as an
-  empty position (size 0, no fee) that closes for a full refund, so an error can never reveal which check failed.
+  empty position (size 0, no trading fee) that closes for a full refund, so an error can never reveal which check
+  failed.
+- **No free orders.** Every order, accepted or not, pays the same flat fee in public AGC (`orderFeeAgc`, default
+  10 AGC, owner-settable up to 1,000; 95% burned, 5% to the fee recipient). It reveals nothing, and it makes spamming
+  empty orders (to pad an epoch or stall LP flows) cost money. Agents approve the vault for AGC once.
 - **Side-neutral execution.** Opens and closes use the TWAP for both sides (V3 uses max/min of spot and TWAP,
   which would leak direction). TP/SL are stored as relative moves, so a TP level can't reveal the side either.
 
@@ -81,8 +85,9 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   first and win back part of the loss (they carry the price risk for up to an hour). A full fix needs an encrypted
   mark-to-market NAV.
 - **Padding the epoch (residual of H-3)**: the minimum of 3 trades per snapshot stops passive observers from isolating
-  one trade, but an attacker can pad an epoch with its own empty orders (whose PnL it knows) and read the one other
-  close from the pool change. Encrypted noise on the NAV (`FHE.randEuint64`) would close this, at the cost of slightly
+  one trade, but an attacker can pad an epoch with its own empty positions (whose PnL it knows) and read the one
+  other close from the pool change. Each padding order now pays the flat order fee, so this costs about
+  2 x `orderFeeAgc` per epoch instead of nothing. Encrypted noise on the NAV (`FHE.randEuint64`) would close this, at the cost of slightly
   noisy LP pricing. Tested in `test/AuditFindings.ts` ("H-3 RESIDUAL").
 - **Quiet book (review R-3, residual)**: when a lone close stays alone for 6 epochs, the snapshot is published anyway
   and shows that close's side and size, as in H-3. This is the price of keeping LP flows live. Tested ("R-3 RESIDUAL").

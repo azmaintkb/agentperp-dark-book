@@ -102,6 +102,8 @@ export class DarkBookAgent {
     await waitTx(this.conn, await this.c.cagc.write.wrap([this.address, amount]));
     const until = Math.floor(Date.now() / 1000) + 30 * 86_400;
     await waitTx(this.conn, await this.c.cagc.write.setOperator([this.d.contracts.vault, until]));
+    // every order pays a small flat AGC fee (so empty orders aren't free); approve enough for many orders
+    await waitTx(this.conn, await this.c.agc.write.approve([this.d.contracts.vault, 10_000n * 10n ** 18n]));
   }
 
   async open(o: Order): Promise<bigint> {

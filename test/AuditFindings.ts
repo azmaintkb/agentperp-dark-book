@@ -35,6 +35,7 @@ void describe('Audit findings (reproductions)', async function () {
       const cagcW = await as('ConfidentialAGC', cagc.address, wallet);
       await cagcW.write.wrap([wallet.account.address, wrapAgc]);
       await cagcW.write.setOperator([vault.address, 2n ** 47n]);
+      await agcW.write.approve([vault.address, parseEther('100000')]); // flat per-order fee
     }
   }
 
