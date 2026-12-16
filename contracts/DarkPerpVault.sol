@@ -512,7 +512,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         Position storage p = _openPosition(positionId);
         if (!p.hasTrigger) revert NoTrigger();
         if (block.timestamp < uint256(p.openedAt) + MIN_HOLD_SECONDS) revert MinHoldNotMet();
-        uint256 price = _markPrice(_markets[p.marketId].oracleMarketId);
+        uint256 price = _triggerMarkPrice(p.marketId);
         (bool up, uint64 movePpm) = _move(p.entryPrice, price);
 
         ebool wins = up ? p.isLong : FHE.not(p.isLong);
@@ -524,6 +524,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
     function finalizeTrigger(uint256 positionId, bool triggered, bytes calldata decryptionProof) external nonReentrant {
         Position storage p = _openPosition(positionId);
+        // Checked before the check is consumed, so a keeper can retry the same proof once the spread narrows.
+        if (triggered) _triggerMarkPrice(p.marketId);
         _consumeCheck(positionId, p, CheckKind.Trigger, triggered, decryptionProof);
         if (!triggered) return;
         // Settle at the current mark, not the price locked at request time: otherwise the request works as a
@@ -800,9 +802,6 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function _settle(uint256 positionId, CheckKind reason) internal {
         Position storage p = _positions[positionId];
         (uint256 price, uint64 spreadBps) = _markPriceAndSpread(_markets[p.marketId].oracleMarketId);
-        // Anyone can finalize a TP/SL close, so cap the spread it pays: a hostile finalizer can't wait for a
-        // spread spike to charge the trader (review N-3). A trader's own close pays the full spread (H-2).
-        if (reason != CheckKind.None && spreadBps > MAX_SPREAD_BPS) spreadBps = MAX_SPREAD_BPS;
         PnlParts memory r = _pnl(p, price);
 
         euint64 credit = FHE.add(p.collateral, r.gain);
@@ -925,6 +924,15 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function _pay(address to, euint64 amount) internal {
         FHE.allowTransient(amount, address(cagc));
         cagc.confidentialTransfer(to, amount);
+    }
+
+    /// @dev TP/SL checks and closes only run while the public spread is at most MAX_SPREAD_BPS. Anyone can finalize
+    ///      a TP/SL close, so a hostile finalizer can't time it to a spread spike (review N-3), and the trader can't
+    ///      use a capped spread to exit at a lagging TWAP (review N-6). The full spread is always charged.
+    function _triggerMarkPrice(uint32 marketId) internal view returns (uint256 twap) {
+        uint64 spreadBps;
+        (twap, spreadBps) = _markPriceAndSpread(_markets[marketId].oracleMarketId);
+        if (spreadBps > MAX_SPREAD_BPS) revert PriceDeviationTooHigh();
     }
 
     function _markPrice(uint32 oracleMarketId) internal view returns (uint256 twap) {

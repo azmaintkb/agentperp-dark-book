@@ -381,7 +381,7 @@ void describe('Audit findings (reproductions)', async function () {
     await (await V(bob)).write.requestDepositLP([parseEther('1000')]);
   });
 
-  void it('N-3 FIXED: a TP/SL close finalized during a spread spike pays at most the 3% spread', async function () {
+  void it('N-3 FIXED: a TP/SL close cannot be finalized during a spread spike; it waits until the spread narrows', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // size 500k, collateral 99,500
     await setTpSl(alice, id, 1n, 1n);
     await networkHelpers.time.increase(61);
@@ -392,24 +392,26 @@ void describe('Audit findings (reproductions)', async function () {
     });
     const twap = pct(1_000n);
     await oracle.write.push([0n, (twap * 11_400n) / 10_000n, twap]); // hostile finalizer waits for a 14% spread
+    await assert.rejects(
+      (await V(bob)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]),
+      (e: Error) => e.message.includes('PriceDeviationTooHigh'),
+    );
+    await push(twap); // spread back to 0: the same proof still works
     await (await V(bob)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
-    // 99,500 + 50,000 gain - close fee 500k x (0.10% + 3% cap) = 15,500 -> 134,000 (uncapped: 70,500)
-    assert.equal(await cagcBalance(alice), 900_000n + 134_000n);
+    // 99,500 + 50,000 gain - 500 close fee
+    assert.equal(await cagcBalance(alice), 900_000n + 149_000n);
   });
 
-  void it('N-6: the trigger spread cap lets a trader exit at a lagging TWAP and skip most of the spread', async function () {
+  void it('N-6 FIXED: a trader can no longer exit through TP/SL at a lagging TWAP with a capped spread', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // long 500k
     await setTpSl(alice, id, 1n, 1n); // fires on any move
     await networkHelpers.time.increase(61);
-    await push(pct(-1_200n), pct(-200n)); // spot -12%, TWAP still -2%: true value ~ -12%
-    await (await V(alice)).write.requestTriggerCheck([id]);
-    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
-      ebool: (await vault.read.getPendingCheck([id, TRIGGER]))[2] as Hex,
-    });
-    await (await V(alice)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
-    // closePosition would pay the full ~10.2% spread (payout ~38k); the trigger pays only 3%: ~74k back
-    const back = (await cagcBalance(alice)) - 900_000n;
-    console.log(`      trigger exit payout ${back} (closePosition would pay ~38k)`);
-    assert.ok(back > 70_000n);
+    await push(pct(-1_200n), pct(-200n)); // spot -12%, TWAP still -2%
+    // on 2f556d4 the trigger exit paid back 74,000 (3% spread) where closePosition pays ~38k (full spread)
+    await assert.rejects((await V(alice)).write.requestTriggerCheck([id]), (e: Error) =>
+      e.message.includes('PriceDeviationTooHigh'),
+    );
+    await (await V(alice)).write.closePosition([id]); // the only exit pays the full spread
+    assert.ok((await cagcBalance(alice)) - 900_000n < 40_000n);
   });
 });

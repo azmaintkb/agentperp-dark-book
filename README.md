@@ -107,8 +107,9 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   pool and the same batch is snapshotted again.
 - **Spread**: opens and closes pay the public |spot - TWAP| gap on top of the 0.10% fee (same for both sides), so a
   lagging TWAP can't be traded against the LPs. Opens revert (publicly, leaking nothing) when the gap is over 3%, so
-  an encrypted order can't open already liquidatable. A keeper-run TP/SL close pays at most 3%, so whoever
-  finalizes it can't wait for a spread spike to charge the trader.
+  an encrypted order can't open already liquidatable. TP/SL checks and closes wait while the gap is over 3% (the
+  keeper retries the same proof later), so whoever finalizes can't time a close to a spread spike, and a trader
+  can't use TP/SL to exit at a lagging TWAP. During a spike the trader can still close manually, paying the full gap.
 - **Large LP exits (R-5)**: a withdrawal batch worth more than 8x the free liquidity fills 0 that hour (the shares
   come back on claim). Exit in smaller pieces when the pool is heavily used.
 - **Fee flushes** are batched (at most one a day), so the fee recipient can't read a single trade's fee.
