@@ -31,10 +31,21 @@ contract MirrorPriceOracle is IPriceOracle, Ownable2Step {
         emit ReporterSet(reporter, allowed);
     }
 
+    /// @notice Mirror a price stamped now (local demos and tests).
     function push(uint256 marketId, uint256 spotPrice, uint256 twapPrice) external {
+        _push(marketId, spotPrice, twapPrice, block.timestamp);
+    }
+
+    /// @notice Mirror a price with the source oracle's own update time, so a stale mainnet price stays stale here
+    ///         even if the keeper keeps re-pushing it. Clamped to now (the two chains' clocks can differ slightly).
+    function pushAt(uint256 marketId, uint256 spotPrice, uint256 twapPrice, uint256 sourceUpdatedAt) external {
+        _push(marketId, spotPrice, twapPrice, sourceUpdatedAt < block.timestamp ? sourceUpdatedAt : block.timestamp);
+    }
+
+    function _push(uint256 marketId, uint256 spotPrice, uint256 twapPrice, uint256 updatedAt) internal {
         if (!isReporter[msg.sender]) revert NotReporter();
         if (spotPrice == 0 || twapPrice == 0) revert BadPrice();
-        _feeds[marketId] = Feed(spotPrice, twapPrice, block.timestamp);
+        _feeds[marketId] = Feed(spotPrice, twapPrice, updatedAt);
         emit PriceMirrored(marketId, spotPrice, twapPrice);
     }
 

@@ -200,7 +200,10 @@ export async function publicPosition(conn: NetworkConnection, d: Deployment, pos
 export const CHECK_LIQUIDATION = 1;
 export const CHECK_TRIGGER = 2;
 
-export type PriceSource = (oracleMarketId: number) => Promise<{ spot: bigint; twap: bigint } | null>;
+/** updatedAt: the source oracle's own update time (unix seconds), kept so stale mainnet prices stay stale. */
+export type PriceSource = (
+  oracleMarketId: number,
+) => Promise<{ spot: bigint; twap: bigint; updatedAt?: bigint } | null>;
 
 export type KeeperLog = (line: string) => void;
 
@@ -253,7 +256,13 @@ export class DarkBookKeeper {
     for (const m of this.d.markets) {
       const px = await this.prices!(m.oracleMarketId);
       if (!px) continue;
-      await waitTx(this.conn, await this.c.oracle.write.push([BigInt(m.oracleMarketId), px.spot, px.twap]));
+      const id = BigInt(m.oracleMarketId);
+      await waitTx(
+        this.conn,
+        px.updatedAt === undefined
+          ? await this.c.oracle.write.push([id, px.spot, px.twap])
+          : await this.c.oracle.write.pushAt([id, px.spot, px.twap, px.updatedAt]),
+      );
     }
   }
 
@@ -341,13 +350,13 @@ export function mainnetOracleSource(rpcUrl: string, oracleV3: Address): PriceSou
     const { createPublicClient, http, parseAbi } = await import('viem');
     const client = createPublicClient({ transport: http(rpcUrl) });
     try {
-      const [spot, twap] = await client.readContract({
+      const [spot, twap, updatedAt] = await client.readContract({
         address: oracleV3,
         abi: parseAbi(['function getPrices(uint256) view returns (uint256,uint256,uint256)']),
         functionName: 'getPrices',
         args: [BigInt(marketId)],
       });
-      return { spot, twap };
+      return { spot, twap, updatedAt };
     } catch {
       return null;
     }

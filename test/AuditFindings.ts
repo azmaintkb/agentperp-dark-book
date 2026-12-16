@@ -414,4 +414,40 @@ void describe('Audit findings (reproductions)', async function () {
     await (await V(alice)).write.closePosition([id]); // the only exit pays the full spread
     assert.ok((await cagcBalance(alice)) - 900_000n < 40_000n);
   });
+
+  void it('R-5 FIXED: an exit queue far above free liquidity still fills a fraction (8 steps down to 1/128)', async function () {
+    await fundAgent(bob, 'bob', parseEther('2000000'));
+    await open(bob, true, 1_200_000n, 3); // maxProfit 3.6M of 4M capacity -> free ~400k
+    const shares = (await vault.read.lpShares([lp.account.address])) as bigint;
+    await (await lpV()).write.requestWithdrawLP([shares]); // want 5M: 4 steps stopped at 625k > free -> 0
+    await networkHelpers.time.increase(EPOCH);
+    const hash = await vault.write.requestNavSnapshot();
+    const hcu = await fhevm.computeTransactionHCU(hash);
+    console.log(`      requestNavSnapshot(8-step exit) HCU=${hcu.globalHCU} depth=${hcu.maxHCUDepth}`);
+    assert.ok(hcu.globalHCU < 20_000_000 && hcu.maxHCUDepth < 5_000_000);
+    const dec = await fhevm.helpers.decryptPublicUint128WithSignatures({
+      euint128: (await vault.read.pendingNavHandle()) as Hex,
+    });
+    assert.equal(dec.clearValue & ((1n << 64n) - 1n), 312_500n); // want / 16
+  });
+
+  void it('L-2 FIXED: liquidations keep working when spot and TWAP are more than 15% apart', async function () {
+    const { id } = await open(alice, true, 100_000n, 5);
+    await push(pct(-4_000n), pct(-2_000n)); // spot -40%, TWAP -20%: 25% gap, opens/closes revert
+    await vault.write.requestLiquidationCheck([id]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, 1]))[2] as Hex,
+    });
+    assert.equal(dec.clearValue, true);
+    await vault.write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]);
+    assert.equal((await vault.read.getPosition([id]))[3], false);
+  });
+
+  void it('L-3 FIXED: the mirror oracle keeps the source update time, so a re-pushed stale price stays stale', async function () {
+    const { id } = await open(alice, true, 100_000n, 5);
+    const old = BigInt(await networkHelpers.time.latest()) - 3_600n; // mainnet last updated 1h ago
+    await oracle.write.pushAt([0n, PRICE, PRICE, old]);
+    await networkHelpers.time.increase(61);
+    await assert.rejects((await V(alice)).write.closePosition([id]), (e: Error) => e.message.includes('StalePrice'));
+  });
 });

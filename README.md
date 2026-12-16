@@ -110,8 +110,13 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   an encrypted order can't open already liquidatable. TP/SL checks and closes wait while the gap is over 3% (the
   keeper retries the same proof later), so whoever finalizes can't time a close to a spread spike, and a trader
   can't use TP/SL to exit at a lagging TWAP. During a spike the trader can still close manually, paying the full gap.
-- **Large LP exits (R-5)**: a withdrawal batch worth more than 8x the free liquidity fills 0 that hour (the shares
-  come back on claim). Exit in smaller pieces when the pool is heavily used.
+- **Large LP exits (R-5)**: a withdrawal batch fills at the largest of 1, 1/2, 1/4 ... 1/128 of its value that fits
+  in free liquidity; only a batch worth more than 128x the free liquidity fills 0 that hour (the shares come back on
+  claim).
+- **Liquidations in a crash**: liquidation checks use the TWAP with only the staleness check, not the 15% spot/TWAP
+  bound, so they keep running when the market gaps.
+- **Mirror oracle**: the keeper mirrors mainnet prices with `pushAt`, which keeps the mainnet update time, so a stale
+  mainnet price stays stale on testnet. One reporter key can still set any price: testnet only.
 - **Fee flushes** are batched (at most one a day), so the fee recipient can't read a single trade's fee.
 - **Not audited.** Real AGC must not be used until a review is done.
 

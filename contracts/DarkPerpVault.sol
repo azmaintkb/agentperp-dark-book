@@ -69,8 +69,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     ///      Opens don't move the pool and don't count, so a free empty order can't stall LP flows.
     uint256 public constant MIN_EPOCH_TRADES = 3;
     uint256 public constant MAX_QUIET_EPOCHS = 6;
-    /// @dev LP withdrawal batches fill at 100%, 50%, 25%, 12.5% or 0% of their value (review R-1).
-    uint8 public constant FILL_STEPS = 4;
+    /// @dev LP withdrawal batches fill at 100%, 50%, 25% ... 1/128 or 0% of their value (review R-1, R-5).
+    uint8 public constant FILL_STEPS = 8;
     /// @dev Upper bound for the flat, public per-order fee (see `orderFeeAgc`).
     uint256 public constant MAX_ORDER_FEE_AGC = 1_000 ether;
     /// @dev Hard ceiling on a position's size in cAGC units. Keeps size * PPM < 2^64 for euint64 PnL math.
@@ -477,7 +477,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     ///         bit for public decryption. The keeper then calls `finalizeLiquidation` with the KMS proof.
     function requestLiquidationCheck(uint256 positionId) external returns (bytes32 handle) {
         Position storage p = _openPosition(positionId);
-        uint256 price = _markPrice(_markets[p.marketId].oracleMarketId);
+        // Liquidations use the TWAP without the spot/TWAP deviation bound, so they keep working in a crash (L-2).
+        uint256 price = _twapPrice(_markets[p.marketId].oracleMarketId);
         PnlParts memory r = _pnl(p, price);
 
         euint64 credit = FHE.add(p.collateral, r.gain);
@@ -935,6 +936,17 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         if (spreadBps > MAX_SPREAD_BPS) revert PriceDeviationTooHigh();
     }
 
+    function _twapPrice(uint32 oracleMarketId) internal view returns (uint256 twap) {
+        (, twap) = _freshPrices(oracleMarketId);
+    }
+
+    /// @dev (spot, TWAP), reverting if either is missing or older than MAX_PRICE_AGE.
+    function _freshPrices(uint32 oracleMarketId) internal view returns (uint256 spot, uint256 twap) {
+        uint256 updatedAt;
+        (spot, twap, updatedAt) = oracle.getPrices(oracleMarketId);
+        if (spot == 0 || twap == 0 || block.timestamp > updatedAt + MAX_PRICE_AGE) revert StalePrice();
+    }
+
     function _markPrice(uint32 oracleMarketId) internal view returns (uint256 twap) {
         (twap, ) = _markPriceAndSpread(oracleMarketId);
     }
@@ -942,15 +954,14 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     /// @dev Mark = TWAP for both sides, so the execution price cannot leak the direction. spreadBps is the
     ///      public |spot - TWAP| gap (rounded up), charged to both sides on open and close.
     function _markPriceAndSpread(uint32 oracleMarketId) internal view returns (uint256 twap, uint64 spreadBps) {
-        (uint256 spot, uint256 twap_, uint256 updatedAt) = oracle.getPrices(oracleMarketId);
-        if (spot == 0 || twap_ == 0 || block.timestamp > updatedAt + MAX_PRICE_AGE) revert StalePrice();
+        (uint256 spot, uint256 twap_) = _freshPrices(oracleMarketId);
         uint256 diff = spot > twap_ ? spot - twap_ : twap_ - spot;
         uint256 dev = (diff * BPS + twap_ - 1) / twap_;
         if (dev > MAX_DEVIATION_BPS) revert PriceDeviationTooHigh();
         return (twap_, uint64(dev));
     }
 
-    /// @dev Largest of want >> 0..3 that is <= free, else 0. Shifts and compares only (cheap, shallow).
+    /// @dev Largest of want >> 0..FILL_STEPS-1 that is <= free, else 0. Shifts and compares only (cheap, shallow).
     function _quantizedFill(euint64 want, euint64 free) internal returns (euint64 fill) {
         fill = FHE.asEuint64(0);
         for (uint8 k = FILL_STEPS; k > 0; --k) {
