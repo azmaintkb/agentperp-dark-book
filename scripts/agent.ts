@@ -9,7 +9,7 @@
 import { network } from 'hardhat';
 import { getAddress } from 'viem';
 
-import { DarkBookAgent, decryptPosition, fmtSide, loadDeployment } from './lib/darkbook.js';
+import { DarkBookAgent, decryptPosition, fmtSide, fmtUnits, loadDeployment } from './lib/darkbook.js';
 
 const conn = await network.getOrCreate();
 const d = loadDeployment(conn.networkName);
@@ -24,7 +24,7 @@ const need = (k: string) => {
 switch (env.AGENT_CMD) {
   case 'onboard':
     await agent.onboard(env.AGENT_HANDLE ?? 'dark-agent', BigInt(env.AGENT_WRAP ?? '1000000'));
-    console.log(`onboarded ${agent.address}; cAGC balance ${(await agent.cagcBalance()).toLocaleString()}`);
+    console.log(`onboarded ${agent.address}; balance ${fmtUnits(await agent.balance(), d)}`);
     break;
   case 'open': {
     const id = await agent.open({
@@ -46,7 +46,7 @@ switch (env.AGENT_CMD) {
     break;
   case 'close':
     await agent.close(BigInt(need('POSITION')));
-    console.log(`closed; cAGC balance ${(await agent.cagcBalance()).toLocaleString()}`);
+    console.log(`closed; balance ${fmtUnits(await agent.balance(), d)}`);
     break;
   case 'show':
   default: {
@@ -57,6 +57,6 @@ switch (env.AGENT_CMD) {
         `#${id} market ${p.marketId} ${p.isOpen ? 'OPEN  ' : 'CLOSED'} ${fmtSide(p.isLong)} size ${p.size.toLocaleString()} margin ${p.collateral.toLocaleString()}`,
       );
     }
-    console.log(`cAGC balance ${(await agent.cagcBalance()).toLocaleString()}`);
+    console.log(`balance ${fmtUnits(await agent.balance(), d)}`);
   }
 }

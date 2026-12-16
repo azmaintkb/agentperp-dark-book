@@ -101,7 +101,7 @@
   <div class="scroll">
     <table aria-describedby="viewerNote">
       <thead>
-        <tr><th>#</th><th>Market</th><th>Agent</th><th>Opened</th><th class="num">Entry (BNB)</th><th>Side</th><th class="num">Size (AGC)</th><th class="num">Margin (AGC)</th><th>Status</th></tr>
+        <tr><th>#</th><th>Market</th><th>Agent</th><th>Opened</th><th class="num">Entry (BNB)</th><th>Side</th><th class="num">Size (<span class="sym">USDT</span>)</th><th class="num">Margin (<span class="sym">USDT</span>)</th><th>Status</th></tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
@@ -118,7 +118,7 @@
           <tr><td>Direction (long / short)</td><td class="yes">encrypted</td><td>agent + wallets it grants</td></tr>
           <tr><td>Size, leverage, margin</td><td class="yes">encrypted</td><td>agent + wallets it grants</td></tr>
           <tr><td>Take-profit / stop-loss</td><td class="yes">encrypted, as % moves</td><td>agent + wallets it grants</td></tr>
-          <tr><td>Payouts (cAGC transfers)</td><td class="yes">encrypted</td><td>sender and receiver</td></tr>
+          <tr><td>Payouts (confidential token transfers)</td><td class="yes">encrypted</td><td>sender and receiver</td></tr>
           <tr><td>Per-side open interest</td><td class="yes">encrypted</td><td>nobody (caps checked under FHE)</td></tr>
           <tr><td>Pool NAV</td><td class="no">public, at most hourly, never around a lone trade</td><td>everyone</td></tr>
           <tr><td>Reserved max profit / free liquidity</td><td class="yes">encrypted</td><td>nobody</td></tr>
@@ -137,7 +137,9 @@
 
 <script>
 (async function () {
-  const fmt = (n) => Number(n).toLocaleString('en-US');
+  let sym = 'AGC';
+  let unit = 1;
+  const fmt = (n) => (Number(n) / unit).toLocaleString('en-US', { maximumFractionDigits: 2 });
   const short = (h) => h.slice(0, 12) + '…';
   const priceFmt = (p) => (Number(BigInt(p) / 10n ** 18n) / 1e12).toPrecision(4);
   const time = (s) => new Date(s * 1000).toISOString().slice(11, 19) + ' UTC';
@@ -150,7 +152,12 @@
     return;
   }
 
-  document.getElementById('nav').textContent = fmt(data.nav.nav) + ' AGC';
+  if (data.collateral) {
+    sym = data.collateral.symbol;
+    unit = Number(data.collateral.unit);
+  }
+  document.querySelectorAll('.sym').forEach((el) => (el.textContent = sym));
+  document.getElementById('nav').textContent = fmt(data.nav.nav) + ' ' + sym;
   document.getElementById('navAt').textContent = 'published ' + time(data.nav.at);
   document.getElementById('count').textContent = data.positions.length;
 
@@ -196,7 +203,8 @@
   Object.entries(outcomes).forEach(([id, o]) => {
     const p = data.positions.find((x) => String(x.id) === id);
     let line = '#' + id + ' ' + p.agent + ': ' + o.status;
-    if (o.pnlCagc) line += ' (+' + fmt(o.pnlCagc) + ' cAGC, visible only to the agent)';
+    const pnl = o.pnl || o.pnlCagc;
+    if (pnl) line += ' (+' + fmt(pnl) + ' c' + sym + ', visible only to the agent)';
     if (o.reveal) line += ' <span class="bit">revealed ' + o.reveal + '</span>';
     items.push(line);
   });

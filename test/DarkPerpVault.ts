@@ -109,6 +109,8 @@ void describe('DarkPerpVault (Dark Book)', async function () {
       oracle.address,
       owner.account.address,
       owner.account.address,
+      '0x000000000000000000000000000000000000dEaD', // burn recipient (AGC: burned)
+      parseEther('10'), // flat order fee: 10 AGC
     ]);
     await oracle.write.setReporter([owner.account.address, true]);
     await pushPrice(PRICE);

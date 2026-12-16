@@ -1,14 +1,17 @@
 // Deploys the Dark Book stack and records it in deployments/<network>.json.
 //
-//   Local / testnet (default): deploys TestAGC, TestAgentRegistry (self-register) and MirrorPriceOracle.
-//   Mainnet-style (set all three): DARK_AGC, DARK_REGISTRY, DARK_ORACLE point at existing contracts
-//   (real AGC, Binance .ai agent registry, AgentPerp oracle V3) and nothing test-only is deployed.
+//   DARK_COLLATERAL=usdt (default) or agc picks the collateral. USDT vaults add 95% of fees to the LP pool;
+//   AGC vaults burn it. Each collateral is its own vault; deploy twice for both.
+//   Local / testnet (default): deploys a test token (TestUSDT / TestAGC), TestAgentRegistry (self-register)
+//   and MirrorPriceOracle.
+//   Mainnet-style (set all three): DARK_ASSET, DARK_REGISTRY, DARK_ORACLE point at existing contracts
+//   (real USDT or AGC, Binance .ai agent registry, AgentPerp oracle V3) and nothing test-only is deployed.
 //
 // Safety: deploying to chain 56 additionally requires CONFIRM_MAINNET_DEPLOY=YES.
 import { network } from 'hardhat';
-import { getAddress, type Address } from 'viem';
+import { getAddress, zeroAddress, type Address } from 'viem';
 
-import { DARK_MARKETS, saveDeployment, type Deployment } from './lib/darkbook.js';
+import { COLLATERALS, marketParams, saveDeployment, type CollateralKind, type Deployment } from './lib/darkbook.js';
 
 const conn = await network.getOrCreate();
 const { viem } = conn;
@@ -20,42 +23,53 @@ if (chainId === 56 && process.env.CONFIRM_MAINNET_DEPLOY !== 'YES') {
   throw new Error('Refusing to deploy to BSC mainnet without CONFIRM_MAINNET_DEPLOY=YES');
 }
 
+const kind = (process.env.DARK_COLLATERAL ?? 'usdt').toLowerCase() as CollateralKind;
+if (!(kind in COLLATERALS)) throw new Error(`DARK_COLLATERAL must be usdt or agc, got '${kind}'`);
+const preset = COLLATERALS[kind];
+
 const external = {
-  agc: process.env.DARK_AGC,
+  asset: process.env.DARK_ASSET,
   registry: process.env.DARK_REGISTRY,
   oracle: process.env.DARK_ORACLE,
 };
-const useExternal = Boolean(external.agc && external.registry && external.oracle);
+const useExternal = Boolean(external.asset && external.registry && external.oracle);
 if (chainId === 56 && !useExternal)
-  throw new Error('Mainnet deploy must use the real AGC, registry and oracle (DARK_AGC / DARK_REGISTRY / DARK_ORACLE)');
+  throw new Error(
+    'Mainnet deploy must use the real token, registry and oracle (DARK_ASSET / DARK_REGISTRY / DARK_ORACLE)',
+  );
 
 const owner = getAddress(process.env.DARK_OWNER ?? deployer.account.address);
 const feeRecipient = getAddress(process.env.DARK_FEE_RECIPIENT ?? owner);
 
-let agc: Address, registry: Address, oracle: Address;
+let asset: Address, registry: Address, oracle: Address;
 if (useExternal) {
-  agc = getAddress(external.agc!);
+  asset = getAddress(external.asset!);
   registry = getAddress(external.registry!);
   oracle = getAddress(external.oracle!);
 } else {
-  agc = (await viem.deployContract('TestAGC')).address;
+  asset = (await viem.deployContract(preset.testToken)).address;
   registry = (await viem.deployContract('TestAgentRegistry')).address;
   const mirror = await viem.deployContract('MirrorPriceOracle', [deployer.account.address]);
   await pc.waitForTransactionReceipt({ hash: await mirror.write.setReporter([deployer.account.address, true]) });
   oracle = mirror.address;
 }
 
-const cagc = await viem.deployContract('ConfidentialAGC', [agc]);
+const cToken = await viem.deployContract(preset.wrapper, [asset]);
+// USDT: 95% of fees to the LP pool (address 0). AGC: burned (0x...dEaD).
+const burnRecipient =
+  process.env.DARK_BURN_RECIPIENT ?? (kind === 'agc' ? '0x000000000000000000000000000000000000dEaD' : zeroAddress);
 const vault = await viem.deployContract('DarkPerpVault', [
-  cagc.address,
+  cToken.address,
   registry,
   oracle,
   deployer.account.address,
   feeRecipient,
+  burnRecipient as Address,
+  preset.orderFee,
 ]);
 
 const markets: Deployment['markets'] = [];
-for (const m of DARK_MARKETS) {
+for (const m of marketParams(kind)) {
   await pc.waitForTransactionReceipt({
     hash: await vault.write.addMarket([m.symbol, m.oracleMarketId, m.maxSize, m.maxOiPerSide, m.minCollateral]),
   });
@@ -71,7 +85,8 @@ const d: Deployment = {
   chainId,
   deployedAt: new Date().toISOString(),
   owner,
-  contracts: { agc, registry, oracle, cagc: cagc.address, vault: vault.address },
+  collateral: kind,
+  contracts: { asset, registry, oracle, cToken: cToken.address, vault: vault.address },
   markets,
 };
 saveDeployment(d);
