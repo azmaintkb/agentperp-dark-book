@@ -102,6 +102,8 @@ export class DarkBookAgent {
     await waitTx(this.conn, await this.c.cagc.write.wrap([this.address, amount]));
     const until = Math.floor(Date.now() / 1000) + 30 * 86_400;
     await waitTx(this.conn, await this.c.cagc.write.setOperator([this.d.contracts.vault, until]));
+    // every order pays a small flat AGC fee (so empty orders aren't free); approve enough for many orders
+    await waitTx(this.conn, await this.c.agc.write.approve([this.d.contracts.vault, 10_000n * 10n ** 18n]));
   }
 
   async open(o: Order): Promise<bigint> {
@@ -198,7 +200,10 @@ export async function publicPosition(conn: NetworkConnection, d: Deployment, pos
 export const CHECK_LIQUIDATION = 1;
 export const CHECK_TRIGGER = 2;
 
-export type PriceSource = (oracleMarketId: number) => Promise<{ spot: bigint; twap: bigint } | null>;
+/** updatedAt: the source oracle's own update time (unix seconds), kept so stale mainnet prices stay stale. */
+export type PriceSource = (
+  oracleMarketId: number,
+) => Promise<{ spot: bigint; twap: bigint; updatedAt?: bigint } | null>;
 
 export type KeeperLog = (line: string) => void;
 
@@ -251,7 +256,13 @@ export class DarkBookKeeper {
     for (const m of this.d.markets) {
       const px = await this.prices!(m.oracleMarketId);
       if (!px) continue;
-      await waitTx(this.conn, await this.c.oracle.write.push([BigInt(m.oracleMarketId), px.spot, px.twap]));
+      const id = BigInt(m.oracleMarketId);
+      await waitTx(
+        this.conn,
+        px.updatedAt === undefined
+          ? await this.c.oracle.write.push([id, px.spot, px.twap])
+          : await this.c.oracle.write.pushAt([id, px.spot, px.twap, px.updatedAt]),
+      );
     }
   }
 
@@ -282,8 +293,29 @@ export class DarkBookKeeper {
     return { result: dec.clearValue, proof: dec.checkSignaturesArgs.decryptionProof };
   }
 
+  /**
+   * Publish the epoch NAV and settle the queued LP batch. The vault allows one snapshot per epoch, and only when
+   * the epoch mixed several trades (or none), so most calls between epochs are a cheap no-op.
+   * Returns true when a NAV was published.
+   */
   async publishNav() {
-    await waitTx(this.conn, await this.c.vault.write.requestNavSnapshot());
+    const pendingFresh = await this.navRequestStillOpen();
+    if (!pendingFresh) {
+      try {
+        await this.c.vault.simulate.requestNavSnapshot();
+      } catch (err) {
+        const msg = (err as Error).message;
+        const why = msg.includes('EpochNotOver')
+          ? 'this epoch already has a NAV'
+          : msg.includes('NotEnoughActivity')
+            ? 'epoch has too few trades to publish without isolating one'
+            : msg.split('\n')[0];
+        this.log(`  keeper: NAV not due (${why})`);
+        return false;
+      }
+      await waitTx(this.conn, await this.c.vault.write.requestNavSnapshot());
+    }
+    const batch = await this.c.vault.read.pendingBatch();
     const handle = (await this.c.vault.read.pendingNavHandle()) as Hex;
     const dec = await this.conn.fhevm.helpers.decryptPublicUint128WithSignatures({ euint128: handle });
     try {
@@ -291,12 +323,24 @@ export class DarkBookKeeper {
         this.conn,
         await this.c.vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]),
       );
-      const nav = dec.clearValue >> 64n;
-      const free = dec.clearValue & ((1n << 64n) - 1n);
-      this.log(`  keeper: published NAV ${nav.toLocaleString()} AGC, free liquidity ${free.toLocaleString()} AGC`);
     } catch {
-      this.log('  keeper: NAV snapshot went stale before finalizing (state moved); will retry next pass');
+      this.log('  keeper: NAV proof window closed before finalizing; the next pass re-requests the same batch');
+      return false;
     }
+    const nav = dec.clearValue >> 64n;
+    const paid = dec.clearValue & ((1n << 64n) - 1n);
+    this.log(
+      `  keeper: published NAV ${nav.toLocaleString()} AGC, settled LP batch #${batch} (${paid.toLocaleString()} AGC to withdrawers)`,
+    );
+    return true;
+  }
+
+  private async navRequestStillOpen() {
+    if (!(await this.c.vault.read.navPending())) return false;
+    const requestedAt = await this.c.vault.read.navRequestedAt();
+    const ttl = await this.c.vault.read.NAV_REQUEST_TTL();
+    const block = await (await this.conn.viem.getPublicClient()).getBlock();
+    return block.timestamp <= requestedAt + ttl;
   }
 }
 
@@ -306,13 +350,13 @@ export function mainnetOracleSource(rpcUrl: string, oracleV3: Address): PriceSou
     const { createPublicClient, http, parseAbi } = await import('viem');
     const client = createPublicClient({ transport: http(rpcUrl) });
     try {
-      const [spot, twap] = await client.readContract({
+      const [spot, twap, updatedAt] = await client.readContract({
         address: oracleV3,
         abi: parseAbi(['function getPrices(uint256) view returns (uint256,uint256,uint256)']),
         functionName: 'getPrices',
         args: [BigInt(marketId)],
       });
-      return { spot, twap };
+      return { spot, twap, updatedAt };
     } catch {
       return null;
     }

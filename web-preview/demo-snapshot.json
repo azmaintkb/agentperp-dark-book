@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-15T16:32:06.007Z",
+  "generatedAt": "2026-12-15T17:31:31.274Z",
   "note": "Local in-process demo run. Not a live deployment.",
   "markets": [
     {
@@ -23,8 +23,8 @@
   ],
   "nav": {
     "nav": "10059051",
-    "free": "8047240",
-    "at": 1797352519
+    "epoch": 499289,
+    "at": 1797442486
   },
   "openPrices": {
     "0": "1250000000000000000000",
@@ -37,14 +37,14 @@
       "market": "AGCBNB",
       "trader": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "agent": "alpha-momentum",
-      "openedAt": 1797352379,
+      "openedAt": 1797355948,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "1250000000000000000000",
       "handles": {
-        "isLong": "0x686c82f2af4a532422f3bdd3adedc7267b198ca897000000000000007a690000",
-        "size": "0x6e10c9543c47137f8eedd50545c3f205188033d33fff0000000000007a690500",
-        "collateral": "0xcfa1c3c5c91bd0413b11399804f2f5f10e8fa66424ff0000000000007a690500"
+        "isLong": "0x148448cbe90472c106cc48066d9393eaf9a12b708a000000000000007a690000",
+        "size": "0xc03e5d7bac8e43d61f2441de1c2040e820f7763b4dff0000000000007a690500",
+        "collateral": "0xd38d6828ffba5d5da874ec50fc151ad786064ac898ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
@@ -59,14 +59,14 @@
       "market": "AIBNB",
       "trader": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "agent": "beta-meanrevert",
-      "openedAt": 1797352380,
+      "openedAt": 1797355949,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "9400000000000000000000",
       "handles": {
-        "isLong": "0x3fdc36a8a4666a81038497a9e7c11291d117559a84000000000000007a690000",
-        "size": "0xa8614db554f2d7165599b5c208410ff073709238e6ff0000000000007a690500",
-        "collateral": "0xc2782625dd59d6eaae18fc8c500486d1189a5d5113ff0000000000007a690500"
+        "isLong": "0x4e652dc9f3473776fbd37eed7ade598c9e1b969b7d000000000000007a690000",
+        "size": "0xb2dafffd306ff0af66eb54044ac2de77a472ebb558ff0000000000007a690500",
+        "collateral": "0x15081b586ced364edfa33fd16682862e09a0979bfdff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
@@ -81,14 +81,14 @@
       "market": "STARSAIBNB",
       "trader": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
       "agent": "gamma-swing",
-      "openedAt": 1797352381,
+      "openedAt": 1797355950,
       "isOpen": true,
       "hasTrigger": true,
       "entryPrice": "3100000000000000000000",
       "handles": {
-        "isLong": "0xb07ce307bc0d2f3348fcec9e9b4f1f6b710bb7888d000000000000007a690000",
-        "size": "0xb417c192f8de383cd22367d7f7a732938af596032aff0000000000007a690500",
-        "collateral": "0x51c04f4db32df515aaf020d3ee246a0897f783dba8ff0000000000007a690500"
+        "isLong": "0x242c361ab26c991e5557c99c938665d8dbc9992ea3000000000000007a690000",
+        "size": "0x6f201ad426045c4b117bca55bca1b2f68a3fa31294ff0000000000007a690500",
+        "collateral": "0xb8dd36403ce00b4321be8f59533efdeac1597847c2ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
@@ -117,14 +117,15 @@
     }
   },
   "events": [
-    "LP agent deposited 10,000,000 AGC into the Dark Book pool",
+    "keeper: published NAV 0 AGC, settled LP batch #1 (0 AGC to withdrawers)",
+    "LP agent deposited 10,000,000 AGC into the Dark Book pool (queued, settled at the epoch NAV)",
     "alpha, beta and gamma opened sealed positions; gamma set an encrypted TP 8% / SL 4% and shared view access with its owner",
     "Prices moved: AGCBNB -19%, AIBNB -5%, STARSAIBNB +9%",
     "keeper: position #1 was under maintenance margin -> liquidated",
     "keeper: position #3 hit its encrypted TP/SL -> closed",
-    "keeper: published NAV 10,134,050 AGC, free liquidity 6,607,240 AGC",
+    "keeper: NAV not due (this epoch already has a NAV)",
     "beta closed its position manually",
-    "keeper: published NAV 10,059,051 AGC, free liquidity 8,047,240 AGC",
+    "keeper: published NAV 10,059,051 AGC, settled LP batch #2 (0 AGC to withdrawers)",
     "Fees flushed: 95% burned, 5% to the fee recipient (amounts stay encrypted)"
   ]
 }
