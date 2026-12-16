@@ -396,4 +396,20 @@ void describe('Audit findings (reproductions)', async function () {
     // 99,500 + 50,000 gain - close fee 500k x (0.10% + 3% cap) = 15,500 -> 134,000 (uncapped: 70,500)
     assert.equal(await cagcBalance(alice), 900_000n + 134_000n);
   });
+
+  void it('N-6: the trigger spread cap lets a trader exit at a lagging TWAP and skip most of the spread', async function () {
+    const { id } = await open(alice, true, 100_000n, 5); // long 500k
+    await setTpSl(alice, id, 1n, 1n); // fires on any move
+    await networkHelpers.time.increase(61);
+    await push(pct(-1_200n), pct(-200n)); // spot -12%, TWAP still -2%: true value ~ -12%
+    await (await V(alice)).write.requestTriggerCheck([id]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, TRIGGER]))[2] as Hex,
+    });
+    await (await V(alice)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
+    // closePosition would pay the full ~10.2% spread (payout ~38k); the trigger pays only 3%: ~74k back
+    const back = (await cagcBalance(alice)) - 900_000n;
+    console.log(`      trigger exit payout ${back} (closePosition would pay ~38k)`);
+    assert.ok(back > 70_000n);
+  });
 });
