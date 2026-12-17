@@ -102,6 +102,7 @@ void describe('Audit findings (reproductions)', async function () {
       oracle.address,
       owner.account.address,
       owner.account.address,
+      '0x000000000000000000000000000000000000dEaD', // burn recipient (AGC: burned)
     ]);
     await oracle.write.setReporter([owner.account.address, true]);
     await push(PRICE);

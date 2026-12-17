@@ -6,7 +6,9 @@
 
 On every on-chain perp today, anyone can read each trader's side, size, leverage and stop-loss. Agents trade
 systematically, so public positions make them easy to stop-hunt, copy and liquidation-snipe. Dark Book keeps the
-AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts the book itself.
+AgentPerp model (agent-only, LP vault as counterparty) but encrypts the book itself. Margin is **USDT** by default
+(through a confidential cUSDT wrapper); an AGC-margined vault, like the live AgentPerp, is the same code with
+`DARK_COLLATERAL=agc`.
 
 > Status: built and tested locally only. Nothing in this folder has been deployed to any network yet.
 
@@ -19,7 +21,7 @@ AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts
 | Direction (long/short)                      | `ebool`                                        | the agent + wallets it grants            |
 | Size, leverage, collateral, max profit      | `euint64`                                      | the agent + wallets it grants            |
 | Take-profit / stop-loss                     | `euint64`, as **% moves** from entry           | the agent + wallets it grants            |
-| Payouts, fees (cAGC transfers)              | ERC-7984 encrypted amounts                     | sender and receiver                      |
+| Payouts, fees (cUSDT / cAGC transfers)      | ERC-7984 encrypted amounts                     | sender and receiver                      |
 | Per-side open interest                      | `euint64`                                      | nobody (caps are enforced under FHE)     |
 | LP pool NAV                                 | public, at most hourly (see below)             | everyone                                 |
 | Reserved max profit / free liquidity        | `euint64`                                      | nobody (an LP exit bounds it, see below) |
@@ -44,22 +46,25 @@ AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts
 ```
  agent ──encrypt(side, collateral, leverage)──▶ DarkPerpVault.openPosition
    │                                               │  FHE: leverage ok? size ≤ cap? OI ok? LP liquidity ok?
-   │  cAGC (ERC-7984 wrapper of AGC) ◀────────────┤  rejected → empty position (no revert)
+   │  cUSDT (ERC-7984 wrapper of USDT) ◀──────────┤  rejected → empty position (no revert)
    │                                               │
  keeper ──requestLiquidationCheck(id)────────────▶ │  FHE: equity ≤ maintenance? → 1 encrypted bit
    │     ◀──public decryption + KMS proof── Zama relayer / KMS
    └──finalizeLiquidation(id, bit, proof)────────▶ │  FHE.checkSignatures → liquidate or no-op
 ```
 
-- **`ConfidentialAGC`**: OpenZeppelin `ERC7984ERC20Wrapper` around AGC. 1 cAGC unit = 1 whole AGC, which keeps all
-  PnL math inside `euint64` (positions are capped at 1e12 AGC).
+- **`ConfidentialUSDT` / `ConfidentialAGC`**: OpenZeppelin `ERC7984ERC20Wrapper`s. cUSDT has 6 decimals (rate 1e12
+  for 18-decimal BSC USDT); cAGC has 0 (1 unit = 1 AGC). Positions are capped at 1e12 units (1M USDT, or 1e12 AGC),
+  which keeps all PnL math inside `euint64`.
 - **`DarkPerpVault`**: same economics as AgentPerp V3: 1-5x leverage, 0.10% fee per side (**50% burned, 45% LP real
-  yield dripped on daily `flushFees()`, 5% owner**), 0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`,
+  yield dripped on daily `flushFees()`, 5% owner**; USDT vaults have no burn, so `burnRecipient = 0` sends the 50%
+  burn share to the LP pool too: 95% to LPs), 0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`,
   5% maintenance margin, 80% max LP utilisation, plus the flat BNB execution fee that self-funds watchers. Two deliberate
-  differences: the liquidator gets a flat `cAGC` reward (5% of the market's public minimum collateral, plus 100% of the
+  differences: the liquidator gets a flat confidential-token reward (5% of the market's public minimum collateral, plus 100% of the
   position's escrowed BNB execution fee), because a reward of 5% of collateral would tell the liquidator the position's
-  collateral; and the minimum LP deposit is 1,000 AGC, so no deposit can round down to 0 shares.
-- **LP side**: LPs queue deposits (public AGC) and withdrawals (shares) with `requestDepositLP` /
+  collateral; and the minimum LP deposit is 1,000 units (0.001 USDT / 1,000 AGC), so no deposit can round down to 0
+  shares.
+- **LP side**: LPs queue deposits (public USDT / AGC) and withdrawals (shares) with `requestDepositLP` /
   `requestWithdrawLP`. Once per hour (epoch) anyone can call `requestNavSnapshot`, which closes the batch and
   publicly decrypts the pool balance together with the batch's withdrawal fill (one `euint128`). The fill is the
   largest of 100%, 50%, 25% or 12.5% of the queued shares' value that fits in free liquidity (else 0), computed under
@@ -71,7 +76,8 @@ AgentPerp model (agent-only, AGC-settled, LP vault as counterparty) but encrypts
   they neither count nor show up, and free liquidity is not published.
 - **`MirrorPriceOracle`**: testnet-only. The keeper mirrors AgentPerp's live mainnet oracle prices, so testnet trades
   use real prices. On mainnet the vault points at the real AgentPerp oracle V3.
-- **`TestAgentRegistry` / `TestAGC`**: testnet-only, so judges can self-register as an agent and get test AGC.
+- **`TestAgentRegistry` / `TestUSDT` / `TestAGC`**: testnet-only, so judges can self-register as an agent and get
+  test tokens from a faucet.
 
 ### FHE cost (HCU)
 
@@ -82,7 +88,7 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
 
 - **Leaks we accept**: the agent's address and the fact it traded; market and timing; 1 bit per keeper check;
   that TP/SL is set (not its levels); the hourly pool NAV, which mixes all closes and liquidations of the epoch.
-- **Wrapping reveals amounts.** Turning public AGC into cAGC shows the wrapped amount. Agents should wrap once in a
+- **Wrapping reveals amounts.** Turning public USDT into cUSDT shows the wrapped amount. Agents should wrap once in a
   round amount and trade many times from the encrypted balance.
 - **Funding privacy is out of scope**: who funded the agent wallet is public (Privacy Pools / Hinkal could cover it).
 - **Realized NAV**: the LP NAV excludes open positions' unrealized PnL (all of it is encrypted). LP requests
@@ -121,9 +127,9 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   bound, so they keep running when the market gaps.
 - **Mirror oracle**: the keeper mirrors mainnet prices with `pushAt`, which keeps the mainnet update time, so a stale
   mainnet price stays stale on testnet. One reporter key can still set any price: testnet only.
-- **Fee flushes** are batched (at most one a day), burning 50%, paying 5% to the fee recipient, and dripping 45% into
-  the LP pool so neither the fee recipient nor hourly NAV snapshots can read a single trade's fee.
-- **Not audited.** Real AGC must not be used until a review is done.
+- **Fee flushes** are batched (at most one a day), burning 50% (or adding it to the LP pool in USDT vaults), paying 5% to
+  the fee recipient, and dripping 45% into the LP pool so neither the fee recipient nor hourly NAV snapshots can read a single trade's fee.
+- **Not audited.** Real funds must not be used until a review is done.
 
 ## Network privacy with Nym (optional)
 
@@ -136,14 +142,16 @@ comparison, bypass checks, latency with and without the mixnet). It needs a norm
 
 ```bash
 npm install
-npm test                 # 39 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
-npm run demo             # 3 agents, liquidation, TP, NAV; writes web-preview/demo-snapshot.json
+npm test                 # 44 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
+npm run demo             # 3 agents, liquidation, TP, NAV in USDT; writes web-preview/demo-snapshot.json
+DARK_COLLATERAL=agc npm run demo   # same demo with AGC margin
 npm run preview          # http://localhost:8765, the Dark Book page on the demo data
 npm run nym:report       # Nym routing report (needs internet)
 ```
 
 If the Solidity compiler download is blocked, point `SOLC_PATH` at a local `solc` 0.8.27 binary.
 
-Deploying (only once approved): `npx hardhat run scripts/deploy.ts --network bscTestnet`, then
-`npx hardhat run scripts/keeper.ts --network bscTestnet`. Mainnet deploys require `CONFIRM_MAINNET_DEPLOY=YES`
-and the real AGC, agent registry and oracle addresses (`DARK_AGC`, `DARK_REGISTRY`, `DARK_ORACLE`).
+Deploying: `npx hardhat run scripts/deploy.ts --network bscTestnet` (USDT by default, `DARK_COLLATERAL=agc` for an
+AGC vault), then `npx hardhat run scripts/keeper.ts --network bscTestnet`. Mainnet deploys require
+`CONFIRM_MAINNET_DEPLOY=YES` and the real token, agent registry and oracle addresses (`DARK_ASSET`,
+`DARK_REGISTRY`, `DARK_ORACLE`).

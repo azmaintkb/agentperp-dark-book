@@ -1,6 +1,11 @@
 {
-  "generatedAt": "2026-12-17T01:44:59.267Z",
+  "generatedAt": "2026-12-17T01:51:56.891Z",
   "note": "Local in-process demo run. Not a live deployment.",
+  "collateral": {
+    "kind": "agc",
+    "symbol": "AGC",
+    "unit": "1"
+  },
   "markets": [
     {
       "id": 0,
@@ -24,7 +29,7 @@
   "nav": {
     "nav": "10068951",
     "epoch": 499321,
-    "at": 1797558488
+    "at": 1797558913
   },
   "openPrices": {
     "0": "1250000000000000000000",
@@ -37,14 +42,14 @@
       "market": "AGCBNB",
       "trader": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "agent": "alpha-momentum",
-      "openedAt": 1797471950,
+      "openedAt": 1797472375,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "1250000000000000000000",
       "handles": {
-        "isLong": "0x04a17d84bb8d7ceb3f94f531a02ce109470b0cb097000000000000007a690000",
-        "size": "0xdb2e6008b827ad777369e21e6acec337e847501600ff0000000000007a690500",
-        "collateral": "0x1327ade27f04142d8fc54d0237b3e1a080bd9048edff0000000000007a690500"
+        "isLong": "0x47eb6ea6cc3d938ca7cc88cc254c3f49559819a7e6000000000000007a690000",
+        "size": "0x05eaf5371b2255c30fedd2df873ed32aca4a4f4556ff0000000000007a690500",
+        "collateral": "0xbdbb2e9a0090b07a61d582877bb4a99ea4be7f9e78ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
@@ -59,14 +64,14 @@
       "market": "AIBNB",
       "trader": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "agent": "beta-meanrevert",
-      "openedAt": 1797471951,
+      "openedAt": 1797472376,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "9400000000000000000000",
       "handles": {
-        "isLong": "0xc322b42ca7b8c35aa782efa8f14cc5891272df48fb000000000000007a690000",
-        "size": "0x8ced13e550a3363c5f5f8b3ce5063ff3912e73330fff0000000000007a690500",
-        "collateral": "0x041652f37ae806a3c6a951f8af16ae284e346b32f5ff0000000000007a690500"
+        "isLong": "0x93b8f4374e68f1c475fae8d3b861c02b55c6654313000000000000007a690000",
+        "size": "0x84b482fe5caae66a94d6046aeeba21ae22568c0cedff0000000000007a690500",
+        "collateral": "0x0a7d2a14c66e3f0e38f4c34551bdea2ded06a4729dff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
@@ -81,14 +86,14 @@
       "market": "STARSAIBNB",
       "trader": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
       "agent": "gamma-swing",
-      "openedAt": 1797471952,
+      "openedAt": 1797472377,
       "isOpen": true,
       "hasTrigger": true,
       "entryPrice": "3100000000000000000000",
       "handles": {
-        "isLong": "0xcce875751042ca096061a228c3770f7de52f221ab9000000000000007a690000",
-        "size": "0xa2f316a229e56d8fda3235a445cdb225cb5472f0feff0000000000007a690500",
-        "collateral": "0x656052f476d8d0ca57b98ccb672aa345b9d34096dcff0000000000007a690500"
+        "isLong": "0x659da62a039adcd0749f915a1c272dbeb729e1e539000000000000007a690000",
+        "size": "0x31f0aea8a25b83f15ace6720087405fc59bb0d24dcff0000000000007a690500",
+        "collateral": "0xa8fca5293d20426e34a7a3b13dd2c598dc111e6e50ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
@@ -107,13 +112,13 @@
     },
     "2": {
       "status": "closed by agent",
-      "pnlCagc": "71999"
+      "pnl": "71999"
     },
     "3": {
       "status": "take-profit hit",
       "by": "keeper",
       "reveal": "1 bit: TP/SL hit = true (which one stays private)",
-      "pnlCagc": "52800"
+      "pnl": "52800"
     }
   },
   "events": [
@@ -126,6 +131,6 @@
     "keeper: NAV not due (this epoch already has a NAV)",
     "beta closed its position manually",
     "keeper: published NAV 10,068,951 AGC, settled LP batch #2 (0 AGC to withdrawers)",
-    "Fees flushed: 50% burned, 45% dripped to LP pool, 5% to the fee recipient (amounts stay encrypted)"
+    "Fees flushed: 50% burned, 45% dripped to the LP pool, 5% to the fee recipient (amounts stay encrypted)"
   ]
 }
