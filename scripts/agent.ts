@@ -6,11 +6,14 @@
 //   AGENT_CMD=grant    POSITION=1 VIEWER=0xOwnerWallet
 //   AGENT_CMD=show     [POSITION=1]                   (decrypts your own positions locally)
 //   AGENT_CMD=close    POSITION=1
+//   NYM_ROUTE=1 (any command): route all of the agent's traffic through the Nym mixnet
 import { network } from 'hardhat';
 import { getAddress } from 'viem';
 
 import { DarkBookAgent, decryptPosition, fmtSide, fmtUnits, loadDeployment } from './lib/darkbook.js';
 
+// NYM_ROUTE=1: all traffic (RPC, Zama relayer, price reads) through the Nym mixnet; see scripts/lib/nym.ts
+if (process.env.NYM_ROUTE === '1') await (await import('./lib/nym.js')).routeThroughNym('agent');
 const conn = await network.getOrCreate();
 const d = loadDeployment(conn.networkName);
 const [wallet] = await conn.viem.getWalletClients();

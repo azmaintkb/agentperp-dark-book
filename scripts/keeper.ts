@@ -13,6 +13,8 @@ import { network } from 'hardhat';
 
 import { DarkBookKeeper, MAINNET_ORACLE_V3, loadDeployment, mainnetOracleSource } from './lib/darkbook.js';
 
+// NYM_ROUTE=1: all traffic (RPC, Zama relayer, price reads) through the Nym mixnet; see scripts/lib/nym.ts
+if (process.env.NYM_ROUTE === '1') await (await import('./lib/nym.js')).routeThroughNym('keeper');
 const conn = await network.getOrCreate();
 const d = loadDeployment(conn.networkName);
 const [wallet] = await conn.viem.getWalletClients();
