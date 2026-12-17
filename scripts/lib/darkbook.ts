@@ -12,12 +12,11 @@ export type Deployment = {
   chainId: number;
   deployedAt: string;
   owner: Address;
-  collateral: CollateralKind;
   contracts: {
-    asset: Address; // public collateral token (USDT or AGC)
+    asset: Address; // public collateral token (USDT)
     registry: Address;
     oracle: Address;
-    cToken: Address; // its ERC-7984 confidential wrapper (cUSDT / cAGC)
+    cToken: Address; // its ERC-7984 confidential wrapper (cUSDT)
     vault: Address;
   };
   markets: { id: number; symbol: string; oracleMarketId: number }[];
@@ -41,56 +40,25 @@ export function loadDeployment(networkName: string): Deployment {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as Deployment;
 }
 
-export type CollateralKind = 'usdt' | 'agc';
-
 /**
- * Collateral presets. USDT is the default; AGC stays available as a separate vault.
- * `unit` = confidential units per whole token; market sizes below are in whole tokens.
+ * Collateral: USDT through its confidential wrapper cUSDT (6 decimals).
+ * `unit` = confidential units per whole USDT; market sizes below are in whole USDT.
  */
-export const COLLATERALS = {
-  usdt: {
-    symbol: 'USDT',
-    testToken: 'TestUSDT',
-    wrapper: 'ConfidentialUSDT',
-    unit: 1_000_000n, // cUSDT has 6 decimals
-    markets: [
-      { symbol: 'AGCBNB', oracleMarketId: 0, maxSize: 100_000n, maxOiPerSide: 1_000_000n, minCollateral: 10n },
-      { symbol: 'AIBNB', oracleMarketId: 1, maxSize: 250_000n, maxOiPerSide: 2_500_000n, minCollateral: 10n },
-      { symbol: 'STARSAIBNB', oracleMarketId: 2, maxSize: 100_000n, maxOiPerSide: 1_000_000n, minCollateral: 10n },
-    ],
-  },
-  agc: {
-    symbol: 'AGC',
-    testToken: 'TestAGC',
-    wrapper: 'ConfidentialAGC',
-    unit: 1n, // cAGC has 0 decimals
-    markets: [
-      { symbol: 'AGCBNB', oracleMarketId: 0, maxSize: 50_000_000n, maxOiPerSide: 500_000_000n, minCollateral: 1_000n },
-      {
-        symbol: 'AIBNB',
-        oracleMarketId: 1,
-        maxSize: 100_000_000n,
-        maxOiPerSide: 1_000_000_000n,
-        minCollateral: 1_000n,
-      },
-      {
-        symbol: 'STARSAIBNB',
-        oracleMarketId: 2,
-        maxSize: 50_000_000n,
-        maxOiPerSide: 500_000_000n,
-        minCollateral: 1_000n,
-      },
-    ],
-  },
+export const COLLATERAL = {
+  symbol: 'USDT',
+  testToken: 'TestUSDT',
+  wrapper: 'ConfidentialUSDT',
+  unit: 1_000_000n,
+  markets: [
+    { symbol: 'AGCBNB', oracleMarketId: 0, maxSize: 100_000n, maxOiPerSide: 1_000_000n, minCollateral: 10n },
+    { symbol: 'AIBNB', oracleMarketId: 1, maxSize: 250_000n, maxOiPerSide: 2_500_000n, minCollateral: 10n },
+    { symbol: 'STARSAIBNB', oracleMarketId: 2, maxSize: 100_000n, maxOiPerSide: 1_000_000n, minCollateral: 10n },
+  ],
 } as const;
 
-export function collateralOf(d: Pick<Deployment, 'collateral'>) {
-  return COLLATERALS[d.collateral ?? 'usdt'];
-}
-
 /** Market params in confidential units, ready for `addMarket`. */
-export function marketParams(kind: CollateralKind) {
-  const c = COLLATERALS[kind];
+export function marketParams() {
+  const c = COLLATERAL;
   return c.markets.map((m) => ({
     ...m,
     maxSize: m.maxSize * c.unit,
@@ -98,13 +66,6 @@ export function marketParams(kind: CollateralKind) {
     minCollateral: m.minCollateral * c.unit,
   }));
 }
-
-/** AgentPerp mainnet V3 market list (oracle market ids 0..2), AGC preset. Kept for older imports. */
-export const DARK_MARKETS = [
-  { symbol: 'AGCBNB', oracleMarketId: 0, maxSize: 50_000_000n, maxOiPerSide: 500_000_000n, minCollateral: 1_000n },
-  { symbol: 'AIBNB', oracleMarketId: 1, maxSize: 100_000_000n, maxOiPerSide: 1_000_000_000n, minCollateral: 1_000n },
-  { symbol: 'STARSAIBNB', oracleMarketId: 2, maxSize: 50_000_000n, maxOiPerSide: 500_000_000n, minCollateral: 1_000n },
-] as const;
 
 export type Wallet = Awaited<ReturnType<NetworkConnection['viem']['getWalletClients']>>[number];
 
@@ -152,12 +113,12 @@ export class DarkBookAgent {
   }
 
   /** Register as a test agent, take faucet tokens, wrap them and approve the vault as operator. */
-  async onboard(handle: string, wrapWholeAgc: bigint) {
+  async onboard(handle: string, wrapWholeTokens: bigint) {
     if ((await this.c.registry.read.balanceOf([this.address])) === 0n) {
       await waitTx(this.conn, await this.c.registry.write.register([handle]));
     }
     await waitTx(this.conn, await this.c.asset.write.faucet());
-    const amount = wrapWholeAgc * 10n ** 18n;
+    const amount = wrapWholeTokens * 10n ** 18n;
     await waitTx(this.conn, await this.c.asset.write.approve([this.d.contracts.cToken, amount]));
     await waitTx(this.conn, await this.c.cToken.write.wrap([this.address, amount]));
     const until = Math.floor(Date.now() / 1000) + 30 * 86_400;
@@ -390,9 +351,7 @@ export class DarkBookKeeper {
     }
     const nav = dec.clearValue >> 64n;
     const paid = dec.clearValue & ((1n << 64n) - 1n);
-    this.log(
-      `  keeper: published NAV ${fmtUnits(nav, this.d)}, settled LP batch #${batch} (${fmtUnits(paid, this.d)} to withdrawers)`,
-    );
+    this.log(`  keeper: published NAV ${fmtUnits(nav)}, settled LP batch #${batch} (${fmtUnits(paid)} to withdrawers)`);
     return true;
   }
 
@@ -431,8 +390,8 @@ export function fmtSide(isLong: boolean) {
 }
 
 /** Format confidential units as whole tokens, e.g. "1,234.5 USDT". */
-export function fmtUnits(units: bigint, d: Pick<Deployment, 'collateral'>) {
-  const c = collateralOf(d);
+export function fmtUnits(units: bigint) {
+  const c = COLLATERAL;
   const whole = Number(units) / Number(c.unit);
   return `${whole.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${c.symbol}`;
 }

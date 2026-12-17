@@ -1,9 +1,9 @@
-// The Dark Book with USDT collateral: 18-decimal BEP-20 USDT wrapped into 6-decimal cUSDT, the default setup.
+// The Dark Book's USDT collateral end to end: 18-decimal BEP-20 USDT wrapped into 6-decimal cUSDT.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { network } from 'hardhat';
-import { parseEther, zeroAddress, type Hex } from 'viem';
+import { parseEther, type Hex } from 'viem';
 
 const PRICE = 10n ** 22n;
 const USDT = 1_000_000n; // 1 USDT in cUSDT units (6 decimals)
@@ -27,7 +27,6 @@ void describe('DarkPerpVault with USDT collateral', async function () {
       oracle.address,
       owner.account.address,
       owner.account.address,
-      zeroAddress, // the 50% 'burn' share goes to the LP pool too (95% to LPs in total)
     ]);
     assert.equal(await cusdt.read.decimals(), 6);
     assert.equal(await cusdt.read.rate(), 10n ** 12n);
@@ -87,7 +86,7 @@ void describe('DarkPerpVault with USDT collateral', async function () {
     });
     assert.equal(bal, 9_000n * USDT + 995n * USDT + 100n * USDT - 5n * USDT); // 10,090 USDT
 
-    // 95% of the trade fees (10 USDT) join the LP pool at the daily flush: 50% 'burn' share + 45% LP share
+    // 95% of the trade fees (10 USDT) join the LP pool at the daily flush
     await networkHelpers.time.increase(86_400);
     await vault.write.flushFees();
     await vault.write.requestNavSnapshot();

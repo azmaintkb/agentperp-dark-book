@@ -27,11 +27,10 @@ import {IAgentIdRegistry, IPriceOracle} from "./interfaces/IDarkBookExternal.sol
 ///    interest, LP liquidity) opens as an empty position (size 0, no fee) that can be closed for a full
 ///    refund, so a revert can never reveal which encrypted check failed.
 ///
-/// Economics mirror AgentPerpVault V3: 1x to 5x leverage, 0.10% fee per side (50% burned, 45% LP real yield,
-/// 5% owner), 0.10%/day borrow fee to LPs, max profit min(size, 3x collateral), 5% maintenance margin,
+/// Economics mirror AgentPerpVault V3: 1x to 5x leverage, 0.10% fee per side (95% LP real yield, 5% owner),, 0.10%/day borrow fee to LPs, max profit min(size, 3x collateral), 5% maintenance margin,
 /// 5% liquidator reward, 80% max LP utilisation, plus a flat BNB execution fee that self-funds watchers.
 ///
-/// Collateral: any ERC-20 through its ERC-7984 wrapper (USDT with 6 confidential decimals by default; AGC with 0).
+/// Collateral: USDT through its ERC-7984 wrapper (cUSDT, 6 confidential decimals).
 /// Amounts are in the wrapper's units. Prices use the AgentPerp oracle's 1e30 precision.
 contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -43,7 +42,6 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint64 private constant BPS = 10_000;
     uint64 private constant PPM = 1_000_000;
     uint64 public constant TRADE_FEE_BPS = 10; // 0.10% per side
-    uint64 public constant BURN_SHARE_BPS = 5_000; // 50% of trade fees burned (45% LP, 5% owner)
     uint8 public constant MAX_LEVERAGE = 5;
     uint64 private constant MAX_UTILIZATION_BPS = 8_000; // 80% of (pool - LP exit budget) may be reserved
     uint64 private constant MAX_PROFIT_MULT = 3;
@@ -150,14 +148,11 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     // ---------------------------------------------------------------------
 
     ERC7984ERC20Wrapper public immutable cToken; // confidential wrapper of the collateral token
-    IERC20 public immutable asset; // public collateral token (USDT, AGC, ...)
+    IERC20 public immutable asset; // public collateral token (USDT)
     IAgentIdRegistry public immutable registry;
     IPriceOracle public immutable oracle;
 
     address public feeRecipient;
-    /// @notice Receives the 50% "burn" fee share: 0x...dEaD burns it (AGC vaults). address(0) adds it to the LP pool
-    ///         instead (USDT vaults), so LPs get 95% of trading fees there.
-    address public immutable burnRecipient;
     /// @notice Flat BNB execution fee attached to every openPosition and LP request. Self-funds permissionless
     ///         watchers for liquidations, TP/SL checks and hourly NAV snapshots, while keeping empty-order spam
     ///         costly and leaking nothing (every order pays the exact same public amount).
@@ -175,7 +170,6 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
     euint64 private _pool; // LP-owned collateral units (realized)
     euint64 private _reserved; // sum of open positions' maxProfit
-    euint64 private _burnAccrued;
     euint64 private _ownerAccrued;
     euint64 private _lpFeeAccrued; // dripped into _pool on daily flushFees() so opens stay invisible in hourly NAV
 
@@ -265,10 +259,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         IAgentIdRegistry registry_,
         IPriceOracle oracle_,
         address owner_,
-        address feeRecipient_,
-        address burnRecipient_
+        address feeRecipient_
     ) Ownable(owner_) {
-        burnRecipient = burnRecipient_;
         if (feeRecipient_ == address(0)) revert ZeroAddress();
         cToken = cToken_;
         asset = IERC20(cToken_.underlying());
@@ -279,7 +271,6 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
         _pool = _persist(FHE.asEuint64(0));
         _reserved = _persist(FHE.asEuint64(0));
-        _burnAccrued = _persist(FHE.asEuint64(0));
         _ownerAccrued = _persist(FHE.asEuint64(0));
         _lpFeeAccrued = _persist(FHE.asEuint64(0));
     }
@@ -730,23 +721,16 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         emit NavPublished(batchId, nav, paid);
     }
 
-    /// @notice Flush accrued trading fees (50% burn, 45% dripped into LP pool, 5% owner; amounts stay encrypted).
+    /// @notice Flush accrued trading fees (95% dripped into the LP pool, 5% owner; amounts stay encrypted).
     function flushFees() external nonReentrant {
         // Batched: flushing right after a single trade would let the fee recipient read that trade's fee (= size).
         if (block.timestamp < lastFeeFlushAt + FEE_FLUSH_INTERVAL) revert FlushTooSoon();
         lastFeeFlushAt = block.timestamp;
-        euint64 burnAmount = _burnAccrued;
         euint64 ownerAmount = _ownerAccrued;
         euint64 lpAmount = _lpFeeAccrued;
-        _burnAccrued = _persist(FHE.asEuint64(0));
         _ownerAccrued = _persist(FHE.asEuint64(0));
         _lpFeeAccrued = _persist(FHE.asEuint64(0));
-        if (burnRecipient == address(0)) {
-            _pool = _persist(FHE.add(FHE.add(_pool, lpAmount), burnAmount)); // USDT vaults: burn share to LPs too
-        } else {
-            _pool = _persist(FHE.add(_pool, lpAmount));
-            _pay(burnRecipient, burnAmount);
-        }
+        _pool = _persist(FHE.add(_pool, lpAmount));
         _pay(feeRecipient, ownerAmount);
         emit FeesFlushed();
     }
@@ -945,12 +929,10 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
             block.timestamp <= uint256(c.requestedAt) + CHECK_TTL;
     }
 
-    /// @dev Trade fee split: 50% burn, 5% owner, 45% LP pool (batched in flushFees so opens don't leak via NAV).
+    /// @dev Trade fee split: 95% LP pool, 5% owner (batched in flushFees so opens don't leak via NAV).
     function _accrueTradeFee(euint64 fee) internal {
-        euint64 burnPart = FHE.shr(fee, uint8(1)); // 50%
         euint64 ownerPart = FHE.div(fee, 20); // 5%
-        euint64 lpPart = FHE.sub(FHE.sub(fee, burnPart), ownerPart); // 45%
-        _burnAccrued = _persist(FHE.add(_burnAccrued, burnPart));
+        euint64 lpPart = FHE.sub(fee, ownerPart); // 95%
         _ownerAccrued = _persist(FHE.add(_ownerAccrued, ownerPart));
         _lpFeeAccrued = _persist(FHE.add(_lpFeeAccrued, lpPart));
     }

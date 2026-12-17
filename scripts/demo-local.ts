@@ -1,7 +1,6 @@
 // End-to-end Dark Book demo on the in-process FHEVM node (no network, nothing deployed).
 //
-//   npx hardhat run scripts/demo-local.ts            (USDT collateral, the default)
-//   DARK_COLLATERAL=agc npx hardhat run scripts/demo-local.ts
+//   npx hardhat run scripts/demo-local.ts   (USDT collateral)
 //
 // Three agents open sealed positions, a keeper liquidates and executes TP/SL using 1-bit public
 // decryptions, and the LP pool publishes an aggregate NAV. The script prints what the public chain
@@ -13,10 +12,9 @@ import { network } from 'hardhat';
 import { getAddress, type Hex } from 'viem';
 
 import {
-  COLLATERALS,
+  COLLATERAL,
   fmtUnits,
   marketParams,
-  type CollateralKind,
   DarkBookAgent,
   DarkBookKeeper,
   contractsFor,
@@ -40,14 +38,12 @@ const prices: Record<number, bigint> = {
 const move = (m: number, bps: bigint) => (prices[m] = (prices[m] * (10_000n + bps)) / 10_000n);
 
 // --- collateral ------------------------------------------------------------
-const kind = (process.env.DARK_COLLATERAL ?? 'usdt').toLowerCase() as CollateralKind;
-const preset = COLLATERALS[kind];
-// Demo amounts in whole tokens (AGC amounts are 100x the USDT ones, roughly matching value).
-const scale = kind === 'usdt' ? 1n : 100n;
-const WRAP = 10_000n * scale; // each agent wraps this much
+const preset = COLLATERAL;
+// Demo amounts in whole USDT.
+const WRAP = 10_000n; // each agent wraps this much
 const START = WRAP * preset.unit; // ... which is this many confidential units
-const LP_TOKENS = 100_000n * scale;
-const units = (whole: bigint) => whole * scale * preset.unit;
+const LP_TOKENS = 100_000n;
+const units = (whole: bigint) => whole * preset.unit;
 
 // --- deploy ---------------------------------------------------------------
 const asset = await viem.deployContract(preset.testToken);
@@ -60,8 +56,6 @@ const vault = await viem.deployContract('DarkPerpVault', [
   oracle.address,
   deployer.account.address,
   deployer.account.address,
-  // AGC: the 50% burn share is burned. USDT: it goes to the LP pool (95% of fees to LPs).
-  kind === 'agc' ? '0x000000000000000000000000000000000000dEaD' : '0x0000000000000000000000000000000000000000',
 ]);
 await oracle.write.setReporter([keeperW.account.address, true]);
 const d: Deployment = {
@@ -69,7 +63,6 @@ const d: Deployment = {
   chainId: await pc.getChainId(),
   deployedAt: new Date().toISOString(),
   owner: deployer.account.address,
-  collateral: kind,
   contracts: {
     asset: asset.address,
     registry: registry.address,
@@ -79,7 +72,7 @@ const d: Deployment = {
   },
   markets: preset.markets.map((m, i) => ({ id: i, symbol: m.symbol, oracleMarketId: m.oracleMarketId })),
 };
-for (const m of marketParams(kind))
+for (const m of marketParams())
   await vault.write.addMarket([m.symbol, m.oracleMarketId, m.maxSize, m.maxOiPerSide, m.minCollateral]);
 
 const events: string[] = [];
@@ -106,7 +99,7 @@ await lp.vault.write.requestDepositLP([LP_TOKENS * 10n ** 18n], { value: await v
 await keeper.publishNav(); // first epoch NAV settles the queued deposit
 await lp.vault.write.claimLp([1n, lpWallet.account.address]);
 log(
-  `LP agent deposited ${fmtUnits(LP_TOKENS * preset.unit, d)} into the Dark Book pool (queued, settled at the epoch NAV)`,
+  `LP agent deposited ${fmtUnits(LP_TOKENS * preset.unit)} into the Dark Book pool (queued, settled at the epoch NAV)`,
 );
 
 // --- three agents open sealed positions ------------------------------------------
@@ -146,7 +139,7 @@ async function printBook(title: string) {
   ] as const) {
     const p = await decryptPosition(conn, d, id, who);
     console.log(
-      `  #${id} ${label.padEnd(11)} ${fmtSide(p.isLong)} size=${fmtUnits(p.size, d)}  margin=${fmtUnits(p.collateral, d)}  maxProfit=${fmtUnits(p.maxProfit, d)}`,
+      `  #${id} ${label.padEnd(11)} ${fmtSide(p.isLong)} size=${fmtUnits(p.size)}  margin=${fmtUnits(p.collateral)}  maxProfit=${fmtUnits(p.maxProfit)}`,
     );
   }
   try {
@@ -206,11 +199,7 @@ log('beta closed its position manually');
 await networkHelpers.time.increase(86_400); // next epochs: NAV once per hour, fee flushes at most once a day
 await keeper.publishNav();
 await vault.write.flushFees();
-log(
-  kind === 'usdt'
-    ? 'Fees flushed: 95% to the LP pool, 5% to the fee recipient (amounts stay encrypted)'
-    : 'Fees flushed: 50% burned, 45% dripped to the LP pool, 5% to the fee recipient (amounts stay encrypted)',
-);
+log('Fees flushed: 95% to the LP pool, 5% to the fee recipient (amounts stay encrypted)');
 
 console.log(`\n=== Final c${preset.symbol} balances (decrypted by each owner) ===`);
 const balances = {
@@ -219,15 +208,15 @@ const balances = {
   gamma: await gamma.balance(),
 };
 for (const [k, v] of Object.entries(balances))
-  console.log(`  ${k.padEnd(6)} ${fmtUnits(v, d)} (started with ${fmtUnits(START, d)})`);
+  console.log(`  ${k.padEnd(6)} ${fmtUnits(v)} (started with ${fmtUnits(START)})`);
 console.log(`  keeper liquidated ${result.liquidated}, executed ${result.triggered} TP/SL`);
-console.log(`  public epoch NAV: ${fmtUnits(await vault.read.lastNav(), d)} (the only pool figure anyone can see)`);
+console.log(`  public epoch NAV: ${fmtUnits(await vault.read.lastNav())} (the only pool figure anyone can see)`);
 
 // --- snapshot for the local web preview -----------------------------------------------
 const snapshot = {
   generatedAt: new Date().toISOString(),
   note: 'Local in-process demo run. Not a live deployment.',
-  collateral: { kind, symbol: preset.symbol, unit: preset.unit.toString() },
+  collateral: { symbol: preset.symbol, unit: preset.unit.toString() },
   markets: d.markets.map((m) => ({ ...m, price: prices[m.oracleMarketId].toString() })),
   nav: {
     nav: (await vault.read.lastNav()).toString(),

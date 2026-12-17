@@ -24,7 +24,7 @@ const need = (k: string) => {
 switch (env.AGENT_CMD) {
   case 'onboard':
     await agent.onboard(env.AGENT_HANDLE ?? 'dark-agent', BigInt(env.AGENT_WRAP ?? '1000000'));
-    console.log(`onboarded ${agent.address}; balance ${fmtUnits(await agent.balance(), d)}`);
+    console.log(`onboarded ${agent.address}; balance ${fmtUnits(await agent.balance())}`);
     break;
   case 'open': {
     const id = await agent.open({
@@ -46,7 +46,7 @@ switch (env.AGENT_CMD) {
     break;
   case 'close':
     await agent.close(BigInt(need('POSITION')));
-    console.log(`closed; balance ${fmtUnits(await agent.balance(), d)}`);
+    console.log(`closed; balance ${fmtUnits(await agent.balance())}`);
     break;
   case 'show':
   default: {
@@ -57,6 +57,6 @@ switch (env.AGENT_CMD) {
         `#${id} market ${p.marketId} ${p.isOpen ? 'OPEN  ' : 'CLOSED'} ${fmtSide(p.isLong)} size ${p.size.toLocaleString()} margin ${p.collateral.toLocaleString()}`,
       );
     }
-    console.log(`balance ${fmtUnits(await agent.balance(), d)}`);
+    console.log(`balance ${fmtUnits(await agent.balance())}`);
   }
 }
