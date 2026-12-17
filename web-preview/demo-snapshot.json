@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-15T17:31:31.274Z",
+  "generatedAt": "2026-12-17T01:44:59.267Z",
   "note": "Local in-process demo run. Not a live deployment.",
   "markets": [
     {
@@ -22,9 +22,9 @@
     }
   ],
   "nav": {
-    "nav": "10059051",
-    "epoch": 499289,
-    "at": 1797442486
+    "nav": "10068951",
+    "epoch": 499321,
+    "at": 1797558488
   },
   "openPrices": {
     "0": "1250000000000000000000",
@@ -37,14 +37,14 @@
       "market": "AGCBNB",
       "trader": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "agent": "alpha-momentum",
-      "openedAt": 1797355948,
+      "openedAt": 1797471950,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "1250000000000000000000",
       "handles": {
-        "isLong": "0x148448cbe90472c106cc48066d9393eaf9a12b708a000000000000007a690000",
-        "size": "0xc03e5d7bac8e43d61f2441de1c2040e820f7763b4dff0000000000007a690500",
-        "collateral": "0xd38d6828ffba5d5da874ec50fc151ad786064ac898ff0000000000007a690500"
+        "isLong": "0x04a17d84bb8d7ceb3f94f531a02ce109470b0cb097000000000000007a690000",
+        "size": "0xdb2e6008b827ad777369e21e6acec337e847501600ff0000000000007a690500",
+        "collateral": "0x1327ade27f04142d8fc54d0237b3e1a080bd9048edff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
@@ -59,14 +59,14 @@
       "market": "AIBNB",
       "trader": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "agent": "beta-meanrevert",
-      "openedAt": 1797355949,
+      "openedAt": 1797471951,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "9400000000000000000000",
       "handles": {
-        "isLong": "0x4e652dc9f3473776fbd37eed7ade598c9e1b969b7d000000000000007a690000",
-        "size": "0xb2dafffd306ff0af66eb54044ac2de77a472ebb558ff0000000000007a690500",
-        "collateral": "0x15081b586ced364edfa33fd16682862e09a0979bfdff0000000000007a690500"
+        "isLong": "0xc322b42ca7b8c35aa782efa8f14cc5891272df48fb000000000000007a690000",
+        "size": "0x8ced13e550a3363c5f5f8b3ce5063ff3912e73330fff0000000000007a690500",
+        "collateral": "0x041652f37ae806a3c6a951f8af16ae284e346b32f5ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
@@ -81,14 +81,14 @@
       "market": "STARSAIBNB",
       "trader": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
       "agent": "gamma-swing",
-      "openedAt": 1797355950,
+      "openedAt": 1797471952,
       "isOpen": true,
       "hasTrigger": true,
       "entryPrice": "3100000000000000000000",
       "handles": {
-        "isLong": "0x242c361ab26c991e5557c99c938665d8dbc9992ea3000000000000007a690000",
-        "size": "0x6f201ad426045c4b117bca55bca1b2f68a3fa31294ff0000000000007a690500",
-        "collateral": "0xb8dd36403ce00b4321be8f59533efdeac1597847c2ff0000000000007a690500"
+        "isLong": "0xcce875751042ca096061a228c3770f7de52f221ab9000000000000007a690000",
+        "size": "0xa2f316a229e56d8fda3235a445cdb225cb5472f0feff0000000000007a690500",
+        "collateral": "0x656052f476d8d0ca57b98ccb672aa345b9d34096dcff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
@@ -125,7 +125,7 @@
     "keeper: position #3 hit its encrypted TP/SL -> closed",
     "keeper: NAV not due (this epoch already has a NAV)",
     "beta closed its position manually",
-    "keeper: published NAV 10,059,051 AGC, settled LP batch #2 (0 AGC to withdrawers)",
-    "Fees flushed: 95% burned, 5% to the fee recipient (amounts stay encrypted)"
+    "keeper: published NAV 10,068,951 AGC, settled LP batch #2 (0 AGC to withdrawers)",
+    "Fees flushed: 50% burned, 45% dripped to LP pool, 5% to the fee recipient (amounts stay encrypted)"
   ]
 }

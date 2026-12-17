@@ -102,8 +102,6 @@ export class DarkBookAgent {
     await waitTx(this.conn, await this.c.cagc.write.wrap([this.address, amount]));
     const until = Math.floor(Date.now() / 1000) + 30 * 86_400;
     await waitTx(this.conn, await this.c.cagc.write.setOperator([this.d.contracts.vault, until]));
-    // every order pays a small flat AGC fee (so empty orders aren't free); approve enough for many orders
-    await waitTx(this.conn, await this.c.agc.write.approve([this.d.contracts.vault, 10_000n * 10n ** 18n]));
   }
 
   async open(o: Order): Promise<bigint> {
@@ -117,9 +115,12 @@ export class DarkBookAgent {
       userAddress: this.address,
     });
     const h = encryptedValues as unknown as Hex[];
+    const execFee = await this.c.vault.read.execFeeBnb();
     await waitTx(
       this.conn,
-      await this.c.vault.write.openPosition([BigInt(o.marketId), h[0], h[1], h[2], inputProof as Hex]),
+      await this.c.vault.write.openPosition([BigInt(o.marketId), h[0], h[1], h[2], inputProof as Hex], {
+        value: execFee,
+      }),
     );
     const ids = await this.c.vault.read.positionsOf([this.address]);
     return ids[ids.length - 1];

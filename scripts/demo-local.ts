@@ -85,7 +85,8 @@ const lp = await contractsFor(conn, d, lpWallet);
 await lp.registry.write.register(['lp-agent']);
 await lp.agc.write.faucet();
 await lp.agc.write.approve([vault.address, 10_000_000n * 10n ** 18n]);
-await lp.vault.write.requestDepositLP([10_000_000n * 10n ** 18n]);
+const execFee = await vault.read.execFeeBnb();
+await lp.vault.write.requestDepositLP([10_000_000n * 10n ** 18n], { value: execFee });
 await keeper.publishNav(); // first epoch NAV settles the queued deposit
 await lp.vault.write.claimLp([1n, lpWallet.account.address]);
 log('LP agent deposited 10,000,000 AGC into the Dark Book pool (queued, settled at the epoch NAV)');
@@ -187,7 +188,7 @@ log('beta closed its position manually');
 await networkHelpers.time.increase(86_400); // next epochs: NAV once per hour, fee flushes at most once a day
 await keeper.publishNav();
 await vault.write.flushFees();
-log('Fees flushed: 95% burned, 5% to the fee recipient (amounts stay encrypted)');
+log('Fees flushed: 50% burned, 45% dripped to LP pool, 5% to the fee recipient (amounts stay encrypted)');
 
 console.log('\n=== Final cAGC balances (decrypted by each owner) ===');
 const balances = {

@@ -33,7 +33,6 @@ void describe('DarkPerpVault (Dark Book)', async function () {
       const cagcW = await as('ConfidentialAGC', cagc.address, wallet);
       await cagcW.write.wrap([wallet.account.address, wrapAgc]);
       await cagcW.write.setOperator([vault.address, 2n ** 47n]);
-      await agcW.write.approve([vault.address, parseEther('100000')]); // flat per-order fee
     }
   }
 
@@ -53,7 +52,8 @@ void describe('DarkPerpVault (Dark Book)', async function () {
   async function open(wallet: any, isLong: boolean, collateral: bigint, leverage: number) {
     const { h, inputProof } = await encOrder(wallet, isLong, collateral, leverage);
     const v = await as('DarkPerpVault', vault.address, wallet);
-    const hash = await v.write.openPosition([0n, h[0], h[1], h[2], inputProof]);
+    const fee = (await vault.read.execFeeBnb()) as bigint;
+    const hash = await v.write.openPosition([0n, h[0], h[1], h[2], inputProof], { value: fee });
     const id = await vault.read.positionCount();
     return { id, hash };
   }
@@ -119,7 +119,11 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await fundAgent(lp, 'lp', 0n);
     const agcLp = await as('TestAGC', agc.address, lp);
     await agcLp.write.approve([vault.address, parseEther('5000000')]);
-    await (await lpVault()).write.requestDepositLP([parseEther('5000000')]);
+    await (
+      await lpVault()
+    ).write.requestDepositLP([parseEther('5000000')], {
+      value: (await vault.read.execFeeBnb()) as bigint,
+    });
     await publishNav();
     await (await lpVault()).write.claimLp([1n, lp.account.address]);
 
@@ -384,11 +388,16 @@ void describe('DarkPerpVault (Dark Book)', async function () {
   void it('settles queued LP deposits and withdrawals together at the next epoch NAV', async function () {
     assert.equal(await vault.read.lpShares([lp.account.address]), 5_000_000n);
     await open(alice, true, 100_000n, 5); // reserves 300k
-    await (await lpVault()).write.requestWithdrawLP([1_000_000n]); // shares locked now, paid at the next NAV
+    const fee = (await vault.read.execFeeBnb()) as bigint;
+    await (await lpVault()).write.requestWithdrawLP([1_000_000n], { value: fee }); // shares locked now, paid at the next NAV
     assert.equal(await vault.read.lpShares([lp.account.address]), 4_000_000n);
     await fundAgent(bob, 'bob', 0n);
     await (await as('TestAGC', agc.address, bob)).write.approve([vault.address, parseEther('2000000')]);
-    await (await as('DarkPerpVault', vault.address, bob)).write.requestDepositLP([parseEther('2000000')]);
+    await (
+      await as('DarkPerpVault', vault.address, bob)
+    ).write.requestDepositLP([parseEther('2000000')], {
+      value: fee,
+    });
 
     await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
     await networkHelpers.time.increase(24 * EPOCH); // a lone trade is only snapshotted after the quiet window
@@ -409,7 +418,11 @@ void describe('DarkPerpVault (Dark Book)', async function () {
 
   void it('fills LP withdrawals in coarse steps when free liquidity is short, keeping positions covered', async function () {
     await open(alice, true, 100_000n, 5); // reserves 300k of max profit
-    await (await lpVault()).write.requestWithdrawLP([5_000_000n]); // everything
+    await (
+      await lpVault()
+    ).write.requestWithdrawLP([5_000_000n], {
+      value: (await vault.read.execFeeBnb()) as bigint,
+    }); // everything
     await networkHelpers.time.increase(EPOCH);
     const { fill } = await publishNav();
     assert.equal(fill, 2_500_000n); // free = 3.7M < 5M wanted -> the 50% step
@@ -423,8 +436,9 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await fundAgent(bob, 'bob', 0n);
     await (await as('TestAGC', agc.address, bob)).write.approve([vault.address, parseEther('2000000')]);
     const vBob = await as('DarkPerpVault', vault.address, bob);
-    await vBob.write.requestDepositLP([parseEther('2000000')]);
-    await (await lpVault()).write.requestWithdrawLP([1_000_000n]);
+    const fee = (await vault.read.execFeeBnb()) as bigint;
+    await vBob.write.requestDepositLP([parseEther('2000000')], { value: fee });
+    await (await lpVault()).write.requestWithdrawLP([1_000_000n], { value: fee });
     await vBob.write.cancelLpRequests();
     await (await lpVault()).write.cancelLpRequests();
     assert.equal(await cagcBalance(bob), 2_000_000n); // deposit returned as cAGC
@@ -458,7 +472,11 @@ void describe('DarkPerpVault (Dark Book)', async function () {
   });
 
   void it('returns an expired NAV request escrow to the pool and snapshots the batch again', async function () {
-    await (await lpVault()).write.requestWithdrawLP([1_000_000n]);
+    await (
+      await lpVault()
+    ).write.requestWithdrawLP([1_000_000n], {
+      value: (await vault.read.execFeeBnb()) as bigint,
+    });
     await networkHelpers.time.increase(EPOCH);
     await vault.write.requestNavSnapshot();
     const stale = await fhevm.helpers.decryptPublicUint128WithSignatures({
@@ -477,39 +495,132 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     assert.equal(await vault.read.lastNav(), 4_000_000n);
   });
 
-  void it('charges every order the same flat AGC fee, so empty orders are not free', async function () {
-    const agcBal = (w: any) => agc.read.balanceOf([w.account.address]) as Promise<bigint>;
-    const dead = '0x000000000000000000000000000000000000dEaD';
-    const before = await agcBal(alice);
-    const ownerBefore = await agcBal(owner);
-    await open(alice, true, 100_000n, 5); // valid order
-    await open(alice, true, 0n, 1); // empty order: rejected under FHE, still pays
-    assert.equal(before - (await agcBal(alice)), parseEther('20'));
-    assert.equal(await agc.read.balanceOf([dead]), parseEther('19')); // 95% burned
-    assert.equal((await agcBal(owner)) - ownerBefore, parseEther('1')); // 5% to the fee recipient
+  void it('escrows flat BNB execution fees to self-fund keepers (liq, TP/SL, NAV) and deter empty-order spam', async function () {
+    const pc = await viem.getPublicClient();
+    const fee = (await vault.read.execFeeBnb()) as bigint;
+    assert.equal(fee, parseEther('0.0003'));
 
-    await assert.rejects(vault.write.setOrderFee([parseEther('1001')]));
-    await vault.write.setOrderFee([0n]);
+    // Wrong msg.value reverts publicly
+    const bad = await encOrder(alice, true, 10_000n, 1);
+    await assert.rejects(
+      (await as('DarkPerpVault', vault.address, alice)).write.openPosition([
+        0n,
+        bad.h[0],
+        bad.h[1],
+        bad.h[2],
+        bad.inputProof,
+      ]),
+    );
+    await assert.rejects(vault.write.setExecFee([parseEther('0.011')])); // > MAX_EXEC_FEE_BNB
+
+    // 1. Empty order still escrows execFee; manual close refunds 50% and routes 50% to the NAV batch keeperFee
+    const empty = await open(alice, true, 0n, 1);
+    assert.equal(await pc.getBalance({ address: vault.address }), fee);
+    await networkHelpers.time.increase(61);
+    await pushPrice(PRICE);
+    await (await as('DarkPerpVault', vault.address, alice)).write.closePosition([empty.id]);
+    const half = fee - fee / 2n;
+    assert.equal((await vault.read.lpBatch([2n])).keeperFee, half);
+    assert.equal(await pc.getBalance({ address: vault.address }), half);
+
+    // 2. Liquidation pays 100% of position's execFee in BNB directly to the liquidating keeper
+    const liqPos = await open(alice, true, 100_000n, 5);
+    await pushPrice(pct(-1_900n));
+    const vKeeper = await as('DarkPerpVault', vault.address, keeper);
+    await vKeeper.write.requestLiquidationCheck([liqPos.id]);
+    const liqDec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([liqPos.id, LIQ]))[2] as Hex,
+    });
+    const kBeforeLiq = await pc.getBalance({ address: keeper.account.address });
+    const liqTx = await vKeeper.write.finalizeLiquidation([
+      liqPos.id,
+      true,
+      liqDec.checkSignaturesArgs.decryptionProof,
+    ]);
+    const liqRec = await pc.waitForTransactionReceipt({ hash: liqTx });
+    const kAfterLiq = await pc.getBalance({ address: keeper.account.address });
+    assert.equal(kAfterLiq - kBeforeLiq + liqRec.gasUsed * liqRec.effectiveGasPrice, fee);
+
+    // 3. TP/SL execution pays 100% of position's execFee in BNB directly to the keeper
+    await pushPrice(PRICE);
+    const tpPos = await open(alice, true, 100_000n, 2);
+    const encTp = await fhevm.client.encryptValues({
+      values: [
+        { type: 'uint64', value: 50_000n },
+        { type: 'uint64', value: 0n },
+      ],
+      contractAddress: vault.address,
+      userAddress: alice.account.address,
+    });
+    await (
+      await as('DarkPerpVault', vault.address, alice)
+    ).write.setTpSl([
+      tpPos.id,
+      encTp.encryptedValues[0] as Hex,
+      encTp.encryptedValues[1] as Hex,
+      encTp.inputProof as Hex,
+    ]);
+    await networkHelpers.time.increase(61);
+    await pushPrice(pct(600n));
+    await vKeeper.write.requestTriggerCheck([tpPos.id]);
+    const tpDec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([tpPos.id, TRIGGER]))[2] as Hex,
+    });
+    const kBeforeTp = await pc.getBalance({ address: keeper.account.address });
+    const tpTx = await vKeeper.write.finalizeTrigger([tpPos.id, true, tpDec.checkSignaturesArgs.decryptionProof]);
+    const tpRec = await pc.waitForTransactionReceipt({ hash: tpTx });
+    const kAfterTp = await pc.getBalance({ address: keeper.account.address });
+    assert.equal(kAfterTp - kBeforeTp + tpRec.gasUsed * tpRec.effectiveGasPrice, fee);
+
+    // 4. LP requests fund their own batch; batch 3 stays isolated when batch 2 settles and pays keeper
+    await (await lpVault()).write.requestWithdrawLP([1_000n], { value: fee });
+    assert.equal((await vault.read.lpBatch([2n])).keeperFee, half + fee);
+    await networkHelpers.time.increase(EPOCH);
+    await vKeeper.write.requestNavSnapshot(); // closes batch 2, opens batch 3
+    await (await lpVault()).write.requestWithdrawLP([1_000n], { value: fee }); // enters batch 3
+    const navDec = await fhevm.helpers.decryptPublicUint128WithSignatures({
+      euint128: (await vault.read.pendingNavHandle()) as Hex,
+    });
+    const kBeforeNav = await pc.getBalance({ address: keeper.account.address });
+    const navTx = await vKeeper.write.finalizeNavSnapshot([
+      navDec.clearValue,
+      navDec.checkSignaturesArgs.decryptionProof,
+    ]);
+    const navRec = await pc.waitForTransactionReceipt({ hash: navTx });
+    const kAfterNav = await pc.getBalance({ address: keeper.account.address });
+    assert.equal(kAfterNav - kBeforeNav + navRec.gasUsed * navRec.effectiveGasPrice, half + fee);
+    assert.equal((await vault.read.lpBatch([2n])).keeperFee, 0n);
+    assert.equal((await vault.read.lpBatch([3n])).keeperFee, fee);
+    assert.equal(await pc.getBalance({ address: vault.address }), fee); // only batch 3 remains, zero trapped BNB
+
+    // Owner can lower execFee to 0
+    await vault.write.setExecFee([0n]);
+    await pushPrice(PRICE);
     await open(alice, true, 0n, 1);
-    assert.equal(before - (await agcBal(alice)), parseEther('20'));
   });
 
   void it('keeps the book agent-only', async function () {
     const { h, inputProof } = await encOrder(bob, true, 10_000n, 1);
+    const fee = (await vault.read.execFeeBnb()) as bigint;
     await assert.rejects(
-      (await as('DarkPerpVault', vault.address, bob)).write.openPosition([0n, h[0], h[1], h[2], inputProof]),
+      (await as('DarkPerpVault', vault.address, bob)).write.openPosition([0n, h[0], h[1], h[2], inputProof], {
+        value: fee,
+      }),
       (err: Error) => err.message.includes(toFunctionSelector('NotAgent()')),
     );
   });
 
-  void it('burns 95% of fees and pays 5% to the fee recipient', async function () {
+  void it('splits trade fees 50% burn / 45% LP pool (on daily flush) / 5% owner', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // 500 open fee
     await networkHelpers.time.increase(61);
     await pushPrice(PRICE);
-    await (await as('DarkPerpVault', vault.address, alice)).write.closePosition([id]); // 500 close fee
+    await (await as('DarkPerpVault', vault.address, alice)).write.closePosition([id]); // 500 close fee -> 1,000 total
     await assert.rejects(vault.write.flushFees()); // batched: at most one flush per day
     await networkHelpers.time.increase(86_400);
     await vault.write.flushFees();
     assert.equal(await cagcBalance(owner), 50n); // 5% of 1,000
+    // 45% (450) was dripped into _pool on flushFees (visible on next epoch NAV)
+    const { pool } = await publishNav();
+    assert.equal(pool, 5_000_450n);
   });
 });
