@@ -7,6 +7,8 @@ import path from 'node:path';
 import type { NetworkConnection } from 'hardhat/types/network';
 import { getAddress, type Address, type Hex } from 'viem';
 
+import { encryptInputs, publicDecrypt, userDecrypt } from './fhe.js';
+
 export type Deployment = {
   network: string;
   chainId: number;
@@ -126,16 +128,16 @@ export class DarkBookAgent {
   }
 
   async open(o: Order): Promise<bigint> {
-    const { encryptedValues, inputProof } = await this.conn.fhevm.client.encryptValues({
-      values: [
+    const { handles: h, inputProof } = await encryptInputs(
+      this.conn,
+      [
         { type: 'bool', value: o.isLong },
         { type: 'uint64', value: o.collateral },
         { type: 'uint8', value: o.leverage },
       ],
-      contractAddress: this.d.contracts.vault,
-      userAddress: this.address,
-    });
-    const h = encryptedValues as unknown as Hex[];
+      this.d.contracts.vault,
+      this.address,
+    );
     await waitTx(
       this.conn,
       await this.c.vault.write.openPosition([BigInt(o.marketId), h[0], h[1], h[2], inputProof as Hex], {
@@ -148,15 +150,15 @@ export class DarkBookAgent {
 
   /** tp/sl as percentages of entry price (e.g. 5 = 5%). 0 disables. */
   async setTpSl(positionId: bigint, tpPct: number, slPct: number) {
-    const { encryptedValues, inputProof } = await this.conn.fhevm.client.encryptValues({
-      values: [
+    const { handles: h, inputProof } = await encryptInputs(
+      this.conn,
+      [
         { type: 'uint64', value: BigInt(Math.round(tpPct * 10_000)) },
         { type: 'uint64', value: BigInt(Math.round(slPct * 10_000)) },
       ],
-      contractAddress: this.d.contracts.vault,
-      userAddress: this.address,
-    });
-    const h = encryptedValues as unknown as Hex[];
+      this.d.contracts.vault,
+      this.address,
+    );
     await waitTx(this.conn, await this.c.vault.write.setTpSl([positionId, h[0], h[1], inputProof as Hex]));
   }
 
@@ -171,11 +173,9 @@ export class DarkBookAgent {
   /** Confidential collateral balance in units (decrypted by this agent). */
   async balance(): Promise<bigint> {
     const handle = (await this.c.cToken.read.confidentialBalanceOf([this.address])) as Hex;
-    return this.conn.fhevm.helpers.decryptUint64({
-      euint64: handle,
-      contractAddress: this.d.contracts.cToken,
-      userAddress: this.address,
-    });
+    if (BigInt(handle) === 0n) return 0n; // never received any
+    const [v] = await userDecrypt(this.conn, [handle], this.d.contracts.cToken, this.address);
+    return BigInt(v as bigint);
   }
 }
 
@@ -183,18 +183,22 @@ export class DarkBookAgent {
 export async function decryptPosition(conn: NetworkConnection, d: Deployment, positionId: bigint, viewer: Address) {
   const vault = await conn.viem.getContractAt('DarkPerpVault', d.contracts.vault);
   const p = await vault.read.getPosition([positionId]);
-  const opts = { contractAddress: d.contracts.vault, userAddress: viewer };
-  const h = conn.fhevm.helpers;
+  const [isLong, size, collateral, maxProfit] = await userDecrypt(
+    conn,
+    [p[6], p[7], p[8], p[9]] as Hex[],
+    d.contracts.vault,
+    viewer,
+  );
   return {
     id: positionId,
     trader: getAddress(p[0]),
     marketId: Number(p[1]),
     isOpen: p[3],
     entryPrice: p[5],
-    isLong: await h.decryptBool({ ebool: p[6] as Hex, ...opts }),
-    size: await h.decryptUint64({ euint64: p[7] as Hex, ...opts }),
-    collateral: await h.decryptUint64({ euint64: p[8] as Hex, ...opts }),
-    maxProfit: await h.decryptUint64({ euint64: p[9] as Hex, ...opts }),
+    isLong: Boolean(isLong),
+    size: BigInt(size as bigint),
+    collateral: BigInt(collateral as bigint),
+    maxProfit: BigInt(maxProfit as bigint),
   };
 }
 
@@ -311,8 +315,8 @@ export class DarkBookKeeper {
 
   private async decryptCheck(id: bigint, kind: number) {
     const check = await this.c.vault.read.getPendingCheck([id, kind]);
-    const dec = await this.conn.fhevm.helpers.decryptPublicBoolWithSignatures({ ebool: check[2] as Hex });
-    return { result: dec.clearValue, proof: dec.checkSignaturesArgs.decryptionProof };
+    const dec = await publicDecrypt(this.conn, check[2] as Hex);
+    return { result: Boolean(dec.value), proof: dec.proof };
   }
 
   /**
@@ -339,18 +343,16 @@ export class DarkBookKeeper {
     }
     const batch = await this.c.vault.read.pendingBatch();
     const handle = (await this.c.vault.read.pendingNavHandle()) as Hex;
-    const dec = await this.conn.fhevm.helpers.decryptPublicUint128WithSignatures({ euint128: handle });
+    const dec = await publicDecrypt(this.conn, handle);
+    const packed = BigInt(dec.value as bigint);
     try {
-      await waitTx(
-        this.conn,
-        await this.c.vault.write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]),
-      );
+      await waitTx(this.conn, await this.c.vault.write.finalizeNavSnapshot([packed, dec.proof]));
     } catch {
       this.log('  keeper: NAV proof window closed before finalizing; the next pass re-requests the same batch');
       return false;
     }
-    const nav = dec.clearValue >> 64n;
-    const paid = dec.clearValue & ((1n << 64n) - 1n);
+    const nav = packed >> 64n;
+    const paid = packed & ((1n << 64n) - 1n);
     this.log(`  keeper: published NAV ${fmtUnits(nav)}, settled LP batch #${batch} (${fmtUnits(paid)} to withdrawers)`);
     return true;
   }
