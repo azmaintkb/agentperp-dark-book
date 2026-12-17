@@ -265,11 +265,16 @@ export class DarkBookKeeper {
     for (let id = 1n; id <= count; id++) {
       const p = await this.c.vault.read.getPosition([id]);
       if (!p[3]) continue;
-      if (await this.checkLiquidation(id)) {
-        liquidated++;
-        continue;
+      try {
+        if (await this.checkLiquidation(id)) {
+          liquidated++;
+          continue;
+        }
+        if (p[4] && (await this.checkTrigger(id))) triggered++;
+      } catch (err) {
+        // One position's failure (e.g. a stale price on its market) must not stop the rest of the pass.
+        this.log(`  keeper: position #${id} skipped: ${(err as Error).message.split('\n')[0]}`);
       }
-      if (p[4] && (await this.checkTrigger(id))) triggered++;
     }
     if (nowSeconds - this.lastNavRequestAt >= this.navEverySeconds) {
       await this.publishNav();
@@ -285,7 +290,7 @@ export class DarkBookKeeper {
       const id = BigInt(m.oracleMarketId);
       await waitTx(
         this.conn,
-        px.updatedAt === undefined
+        px.updatedAt === undefined || process.env.MIRROR_FRESH_TIMESTAMPS === '1'
           ? await this.c.oracle.write.push([id, px.spot, px.twap])
           : await this.c.oracle.write.pushAt([id, px.spot, px.twap, px.updatedAt]),
       );
