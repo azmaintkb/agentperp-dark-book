@@ -154,6 +154,10 @@ npm run nym:report       # Nym routing report (needs internet)
 
 If the Solidity compiler download is blocked, point `SOLC_PATH` at a local `solc` 0.8.27 binary.
 
+On BSC testnet the scripts talk to Zama's testnet relayer through `@fhevm/sdk` (`scripts/lib/fhe.ts`), because the
+Hardhat plugin only covers local networks. The SDK checks the FHE public key against Ethereum Sepolia, so it reads a
+public Sepolia RPC (override with `ZAMA_SEPOLIA_RPC_URL`); set `ZAMA_RELAYER_API_KEY` if the relayer asks for a key.
+
 Deploying: `npx hardhat run scripts/deploy.ts --network bscTestnet`, then `npx hardhat run scripts/keeper.ts --network bscTestnet`. Mainnet deploys require
 `CONFIRM_MAINNET_DEPLOY=YES` and the real USDT, agent registry and oracle addresses (`DARK_ASSET`,
 `DARK_REGISTRY`, `DARK_ORACLE`).

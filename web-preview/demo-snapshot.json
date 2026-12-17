@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T11:56:37.466Z",
+  "generatedAt": "2026-12-17T12:10:22.118Z",
   "note": "Local in-process demo run. Not a live deployment.",
   "collateral": {
     "symbol": "USDT",
@@ -27,8 +27,8 @@
   ],
   "nav": {
     "nav": "100689521000",
-    "epoch": 499331,
-    "at": 1797595193
+    "epoch": 499332,
+    "at": 1797596017
   },
   "openPrices": {
     "0": "1250000000000000000000",
@@ -41,14 +41,14 @@
       "market": "AGCBNB",
       "trader": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "agent": "alpha-momentum",
-      "openedAt": 1797508655,
+      "openedAt": 1797509479,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "1250000000000000000000",
       "handles": {
-        "isLong": "0x2c69e5c2b1201c88dd867907d7d2ea449b7c4afe4c000000000000007a690000",
-        "size": "0x428b22128dd16f77a9af9cf4304b7927ae01604081ff0000000000007a690500",
-        "collateral": "0x478c29be00a674f221c92184c5b3d463fcd5135f00ff0000000000007a690500"
+        "isLong": "0x3ccbfa454ed84aea35185cfee17906fc0ad60ede7e000000000000007a690000",
+        "size": "0x9054ca6587f1071933530e43a0e33640d35250f544ff0000000000007a690500",
+        "collateral": "0x945c9e7fdcac590205b3f6ae76e6c8a7d6a2fb0c9cff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
@@ -63,14 +63,14 @@
       "market": "AIBNB",
       "trader": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "agent": "beta-meanrevert",
-      "openedAt": 1797508656,
+      "openedAt": 1797509480,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "9400000000000000000000",
       "handles": {
-        "isLong": "0xe748f0e1efdb46ca5b9c4414b67758b03ff0aa7bff000000000000007a690000",
-        "size": "0xff096923d47e42ab81205fb68075a3186c6112e99fff0000000000007a690500",
-        "collateral": "0x5c2759a9a927c2bf1f3f0cb277907939c42abf973cff0000000000007a690500"
+        "isLong": "0x28c0d9b110e555d7846a5ed49a9306b7ab90fd0469000000000000007a690000",
+        "size": "0xabc7ce4133606e8d728cae8dbcfca582fea1c32dc7ff0000000000007a690500",
+        "collateral": "0x41246eb5f01d2bc9557c7b8dea44a0f31d2fc44bccff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
@@ -85,14 +85,14 @@
       "market": "STARSAIBNB",
       "trader": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
       "agent": "gamma-swing",
-      "openedAt": 1797508657,
+      "openedAt": 1797509481,
       "isOpen": true,
       "hasTrigger": true,
       "entryPrice": "3100000000000000000000",
       "handles": {
-        "isLong": "0x076a82d9d23e9708e1a36e17c3906492cb74a67a24000000000000007a690000",
-        "size": "0x6fa347423ca67362411cb934170b8fb9ea1e3081efff0000000000007a690500",
-        "collateral": "0x2af1c49124d082ce3726fcba0395a47022cf20e769ff0000000000007a690500"
+        "isLong": "0x26bda07d5c776062c960bfe7af8801591833ab27ce000000000000007a690000",
+        "size": "0x92cf862069dfdd332f21a2ed5a27c662b3d82e2d86ff0000000000007a690500",
+        "collateral": "0xae72b26295f7a70f92a60e6499819e1bb96f09076aff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",

@@ -32,13 +32,14 @@ export default defineConfig({
       chainId: 31337,
       url: 'http://127.0.0.1:8545',
     },
-    // Not used yet: nothing is deployed until the owner approves it.
     bscTestnet: {
       type: 'http',
       chainType: 'l1',
       chainId: 97,
       url: configVariable('BSC_TESTNET_RPC_URL'),
       accounts: [configVariable('DARK_DEPLOYER_PRIVATE_KEY')],
+      // BSC testnet rejects tips below 0.1 gwei, and the automatic fee estimate can come out lower.
+      gasPrice: Number(process.env.BSC_TESTNET_GAS_PRICE_WEI ?? 100_000_000),
     },
     bscMainnet: {
       type: 'http',

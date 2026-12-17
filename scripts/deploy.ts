@@ -1,6 +1,6 @@
 // Deploys the Dark Book stack and records it in deployments/<network>.json.
 //
-//   Collateral is USDT (through cUSDT). Trade fees split 95% LP pool / 5% owner.
+//   Collateral is USDT (through cUSDT). Trade fees split 80% LP pool / 15% keeper pot / 5% owner.
 //   Local / testnet (default): deploys TestUSDT, TestAgentRegistry (self-register) and MirrorPriceOracle.
 //   Mainnet-style (set all three): DARK_ASSET, DARK_REGISTRY, DARK_ORACLE point at existing contracts
 //   (real BSC USDT, Binance .ai agent registry, AgentPerp oracle V3) and nothing test-only is deployed.
