@@ -60,3 +60,6 @@ switch (env.AGENT_CMD) {
     console.log(`balance ${fmtUnits(await agent.balance())}`);
   }
 }
+
+// The Zama SDK keeps worker threads alive; a one-shot CLI exits explicitly.
+process.exit(0);

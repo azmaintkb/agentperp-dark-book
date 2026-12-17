@@ -43,3 +43,5 @@ for (;;) {
   if (interval <= 0) break;
   await new Promise((res) => setTimeout(res, interval * 1000));
 }
+// The Zama SDK keeps worker threads alive; a single pass (interval 0) exits explicitly.
+process.exit(0);
