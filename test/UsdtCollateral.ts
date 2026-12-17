@@ -27,8 +27,7 @@ void describe('DarkPerpVault with USDT collateral', async function () {
       oracle.address,
       owner.account.address,
       owner.account.address,
-      zeroAddress, // 95% fee share goes to the LP pool, not burned
-      parseEther('0.1'), // flat order fee: 0.1 USDT
+      zeroAddress, // the 50% 'burn' share goes to the LP pool too (95% to LPs in total)
     ]);
     assert.equal(await cusdt.read.decimals(), 6);
     assert.equal(await cusdt.read.rate(), 10n ** 12n);
@@ -45,7 +44,8 @@ void describe('DarkPerpVault with USDT collateral', async function () {
     await usdtLp.write.faucet();
     await usdtLp.write.approve([vault.address, parseEther('100000')]);
     const vLp = await as('DarkPerpVault', vault.address, lp);
-    await vLp.write.requestDepositLP([parseEther('100000')]);
+    const execFee = await vault.read.execFeeBnb();
+    await vLp.write.requestDepositLP([parseEther('100000')], { value: execFee });
     await vault.write.requestNavSnapshot();
     const nav = await fhevm.helpers.decryptPublicUint128WithSignatures({
       euint128: await vault.read.pendingNavHandle(),
@@ -62,7 +62,6 @@ void describe('DarkPerpVault with USDT collateral', async function () {
     const cA = await as('ConfidentialUSDT', cusdt.address, alice);
     await cA.write.wrap([alice.account.address, parseEther('10000')]);
     await cA.write.setOperator([vault.address, 2n ** 47n]);
-    await usdtA.write.approve([vault.address, parseEther('10')]); // order fees
     const { encryptedValues, inputProof } = await fhevm.client.encryptValues({
       values: [
         { type: 'bool', value: true },
@@ -74,7 +73,7 @@ void describe('DarkPerpVault with USDT collateral', async function () {
     });
     const h = encryptedValues as unknown as Hex[];
     const vA = await as('DarkPerpVault', vault.address, alice);
-    await vA.write.openPosition([0n, h[0], h[1], h[2], inputProof as Hex]);
+    await vA.write.openPosition([0n, h[0], h[1], h[2], inputProof as Hex], { value: execFee });
     const id = await vault.read.positionCount();
 
     // +2% -> gain 100 USDT on 5,000 size; fees 5 USDT each way
@@ -88,18 +87,21 @@ void describe('DarkPerpVault with USDT collateral', async function () {
     });
     assert.equal(bal, 9_000n * USDT + 995n * USDT + 100n * USDT - 5n * USDT); // 10,090 USDT
 
-    // 95% of the fees join the LP pool at the daily flush: 9.5 USDT of trade fees + 0.095 USDT of the order fee
-    assert.equal(await vault.read.poolOrderFees(), parseEther('0.095'));
+    // 95% of the trade fees (10 USDT) join the LP pool at the daily flush: 50% 'burn' share + 45% LP share
     await networkHelpers.time.increase(86_400);
     await vault.write.flushFees();
-    assert.equal(await vault.read.poolOrderFees(), 0n);
     await vault.write.requestNavSnapshot();
     const nav2 = await fhevm.helpers.decryptPublicUint128WithSignatures({
       euint128: await vault.read.pendingNavHandle(),
     });
-    // 100,000 - 100 paid to alice + 9.5 + 0.095
-    assert.equal(nav2.clearValue >> 64n, 99_909_595_000n);
-    // the 5% shares go to the fee recipient: 0.005 USDT public order fee
-    assert.equal(await usdt.read.balanceOf([owner.account.address]), parseEther('0.005'));
+    // 100,000 - 100 paid to alice + 9.5
+    assert.equal(nav2.clearValue >> 64n, 99_909_500_000n);
+    // the 5% owner share (0.5 USDT) goes to the fee recipient as cUSDT
+    const ownerBal = await fhevm.helpers.decryptUint64({
+      euint64: await cusdt.read.confidentialBalanceOf([owner.account.address]),
+      contractAddress: cusdt.address,
+      userAddress: owner.account.address,
+    });
+    assert.equal(ownerBal, 500_000n);
   });
 });

@@ -53,7 +53,6 @@ export const COLLATERALS = {
     testToken: 'TestUSDT',
     wrapper: 'ConfidentialUSDT',
     unit: 1_000_000n, // cUSDT has 6 decimals
-    orderFee: 10n ** 17n, // 0.1 USDT per order
     markets: [
       { symbol: 'AGCBNB', oracleMarketId: 0, maxSize: 100_000n, maxOiPerSide: 1_000_000n, minCollateral: 10n },
       { symbol: 'AIBNB', oracleMarketId: 1, maxSize: 250_000n, maxOiPerSide: 2_500_000n, minCollateral: 10n },
@@ -65,7 +64,6 @@ export const COLLATERALS = {
     testToken: 'TestAGC',
     wrapper: 'ConfidentialAGC',
     unit: 1n, // cAGC has 0 decimals
-    orderFee: 10n * 10n ** 18n, // 10 AGC per order
     markets: [
       { symbol: 'AGCBNB', oracleMarketId: 0, maxSize: 50_000_000n, maxOiPerSide: 500_000_000n, minCollateral: 1_000n },
       {
@@ -164,8 +162,6 @@ export class DarkBookAgent {
     await waitTx(this.conn, await this.c.cToken.write.wrap([this.address, amount]));
     const until = Math.floor(Date.now() / 1000) + 30 * 86_400;
     await waitTx(this.conn, await this.c.cToken.write.setOperator([this.d.contracts.vault, until]));
-    // every order pays a small flat fee in the public token (so empty orders aren't free); approve for many orders
-    await waitTx(this.conn, await this.c.asset.write.approve([this.d.contracts.vault, 10_000n * 10n ** 18n]));
   }
 
   async open(o: Order): Promise<bigint> {
@@ -181,7 +177,9 @@ export class DarkBookAgent {
     const h = encryptedValues as unknown as Hex[];
     await waitTx(
       this.conn,
-      await this.c.vault.write.openPosition([BigInt(o.marketId), h[0], h[1], h[2], inputProof as Hex]),
+      await this.c.vault.write.openPosition([BigInt(o.marketId), h[0], h[1], h[2], inputProof as Hex], {
+        value: await this.c.vault.read.execFeeBnb(), // flat BNB execution fee, same for every order
+      }),
     );
     const ids = await this.c.vault.read.positionsOf([this.address]);
     return ids[ids.length - 1];

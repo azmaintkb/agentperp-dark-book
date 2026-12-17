@@ -35,7 +35,6 @@ void describe('Audit findings (reproductions)', async function () {
       const cagcW = await as('ConfidentialAGC', cagc.address, wallet);
       await cagcW.write.wrap([wallet.account.address, wrapAgc]);
       await cagcW.write.setOperator([vault.address, 2n ** 47n]);
-      await agcW.write.approve([vault.address, parseEther('100000')]); // flat per-order fee
     }
   }
 
@@ -50,7 +49,12 @@ void describe('Audit findings (reproductions)', async function () {
       userAddress: wallet.account.address,
     });
     const h = encryptedValues as unknown as Hex[];
-    const hash = await (await V(wallet)).write.openPosition([marketId, h[0], h[1], h[2], inputProof as Hex]);
+    const fee = (await vault.read.execFeeBnb()) as bigint;
+    const hash = await (
+      await V(wallet)
+    ).write.openPosition([marketId, h[0], h[1], h[2], inputProof as Hex], {
+      value: fee,
+    });
     return { id: (await vault.read.positionCount()) as bigint, hash };
   }
 
@@ -99,14 +103,17 @@ void describe('Audit findings (reproductions)', async function () {
       owner.account.address,
       owner.account.address,
       '0x000000000000000000000000000000000000dEaD', // burn recipient (AGC: burned)
-      parseEther('10'), // flat order fee: 10 AGC
     ]);
     await oracle.write.setReporter([owner.account.address, true]);
     await push(PRICE);
     await vault.write.addMarket(['AGCBNB', 0, 1_000_000_000n, 5_000_000_000n, 1_000n]);
     await fundAgent(lp, 'lp', 0n);
     await (await as('TestAGC', agc.address, lp)).write.approve([vault.address, parseEther('5000000')]);
-    await (await lpV()).write.requestDepositLP([parseEther('5000000')]);
+    await (
+      await lpV()
+    ).write.requestDepositLP([parseEther('5000000')], {
+      value: (await vault.read.execFeeBnb()) as bigint,
+    });
     await snapshot();
     await (await lpV()).write.claimLp([1n, lp.account.address]);
     await fundAgent(alice, 'alice', parseEther('1000000'));
@@ -114,7 +121,7 @@ void describe('Audit findings (reproductions)', async function () {
 
   // ---------------------------------------------------------------- H-1
   void it('H-1 FIXED: a pending NAV request can no longer be overwritten by a third party', async function () {
-    await (await lpV()).write.requestWithdrawLP([1_000n]);
+    await (await lpV()).write.requestWithdrawLP([1_000n], { value: (await vault.read.execFeeBnb()) as bigint });
     await networkHelpers.time.increase(EPOCH);
 
     // keeper requests and fetches the KMS proof
@@ -241,7 +248,11 @@ void describe('Audit findings (reproductions)', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // size 500k
     await push(pct(-1_500n), pct(-1_500n)); // -15%: unrealized loss 75k
     await (await as('TestAGC', agc.address, alice)).write.approve([vault.address, parseEther('5000000')]);
-    await (await V(alice)).write.requestDepositLP([parseEther('5000000')]);
+    await (
+      await V(alice)
+    ).write.requestDepositLP([parseEther('5000000')], {
+      value: (await vault.read.execFeeBnb()) as bigint,
+    });
     await networkHelpers.time.increase(61);
     await push(pct(-1_500n), pct(-1_500n));
     await (await V(alice)).write.closePosition([id]); // loss goes to the pool BEFORE her deposit executes
@@ -286,7 +297,11 @@ void describe('Audit findings (reproductions)', async function () {
     await networkHelpers.time.increase(61);
     await m('requestLiquidationCheck', await vault.write.requestLiquidationCheck([id]));
     await m('requestTriggerCheck', await vault.write.requestTriggerCheck([id]));
-    await (await lpV()).write.requestWithdrawLP([1_000_000n]); // worst case: the snapshot also sizes an LP exit
+    await (
+      await lpV()
+    ).write.requestWithdrawLP([1_000_000n], {
+      value: (await vault.read.execFeeBnb()) as bigint,
+    }); // worst case: the snapshot also sizes an LP exit
     await networkHelpers.time.increase(86_400);
     await m('requestNavSnapshot(+exit)', await vault.write.requestNavSnapshot());
     await m('flushFees', await vault.write.flushFees());
@@ -323,7 +338,7 @@ void describe('Audit findings (reproductions)', async function () {
   void it('R-1 FIXED: an exit queue larger than free liquidity fills in coarse steps, so reserved stays hidden', async function () {
     await open(alice, false, 100_000n, 2); // secret: maxProfit 200k
     const shares = (await vault.read.lpShares([lp.account.address])) as bigint;
-    await (await lpV()).write.requestWithdrawLP([shares]); // want = whole pool (5M) > free (3.8M)
+    await (await lpV()).write.requestWithdrawLP([shares], { value: (await vault.read.execFeeBnb()) as bigint }); // want = whole pool (5M) > free (3.8M)
     await networkHelpers.time.increase(EPOCH);
     const s = await snapshot();
     // on ee6ecdb the fill was exactly free, so reserved = 0.8 x pool - fill = 200k leaked; now the fill is
@@ -338,7 +353,7 @@ void describe('Audit findings (reproductions)', async function () {
   void it('R-2 FIXED: empty orders no longer stall LP flows; a lone close delays them by 6 epochs at most', async function () {
     await fundAgent(bob, 'bob', parseEther('1000000'));
     const pad = await open(bob, true, 0n, 1); // an open doesn't count
-    await (await lpV()).write.requestWithdrawLP([1_000n]);
+    await (await lpV()).write.requestWithdrawLP([1_000n], { value: (await vault.read.execFeeBnb()) as bigint });
     await networkHelpers.time.increase(EPOCH);
     await snapshot();
 
@@ -378,9 +393,10 @@ void describe('Audit findings (reproductions)', async function () {
   void it('N-2 FIXED: LP deposits below 1,000 AGC are refused, so none can round down to 0 shares', async function () {
     await fundAgent(bob, 'bob', 0n);
     await (await as('TestAGC', agc.address, bob)).write.approve([vault.address, parseEther('2000')]);
-    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('1')]));
-    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('999')]));
-    await (await V(bob)).write.requestDepositLP([parseEther('1000')]);
+    const fee = (await vault.read.execFeeBnb()) as bigint;
+    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('1')], { value: fee }));
+    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('999')], { value: fee }));
+    await (await V(bob)).write.requestDepositLP([parseEther('1000')], { value: fee });
   });
 
   void it('N-3 FIXED: a TP/SL close cannot be finalized during a spread spike; it waits until the spread narrows', async function () {
@@ -421,7 +437,7 @@ void describe('Audit findings (reproductions)', async function () {
     await fundAgent(bob, 'bob', parseEther('2000000'));
     await open(bob, true, 1_200_000n, 3); // maxProfit 3.6M of 4M capacity -> free ~400k
     const shares = (await vault.read.lpShares([lp.account.address])) as bigint;
-    await (await lpV()).write.requestWithdrawLP([shares]); // want 5M: 4 steps stopped at 625k > free -> 0
+    await (await lpV()).write.requestWithdrawLP([shares], { value: (await vault.read.execFeeBnb()) as bigint }); // want 5M: 4 steps stopped at 625k > free -> 0
     await networkHelpers.time.increase(EPOCH);
     const hash = await vault.write.requestNavSnapshot();
     const hcu = await fhevm.computeTransactionHCU(hash);

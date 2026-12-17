@@ -32,9 +32,12 @@ AgentPerp model (agent-only, LP vault as counterparty) but encrypts the book its
 - **No secret-dependent reverts.** An order that breaks a cap (leverage, size, OI, LP liquidity) opens as an
   empty position (size 0, no trading fee) that closes for a full refund, so an error can never reveal which check
   failed.
-- **No free orders.** Every order, accepted or not, pays the same flat fee in the public token (`orderFee`, set at
-  deploy: 0.1 USDT or 10 AGC; owner-settable). It reveals nothing, and it makes spamming empty orders (to pad an
-  epoch or stall LP flows) cost money. Agents approve the vault for the token once.
+- **Self-funding watchers (no free orders).** Every `openPosition`, `requestDepositLP`, and `requestWithdrawLP` attaches
+  the same flat native BNB execution fee (`execFeeBnb`, default `0.0003 BNB`, owner-settable up to `0.01 BNB`). On
+  liquidation or TP/SL, 100% of the position's escrowed BNB goes straight to the finalizing keeper; on a manual close,
+  50% is refunded to the trader and 50% joins the current LP batch's `keeperFee`, paid out in BNB to whoever finalizes
+  that epoch's NAV snapshot. Because every order pays the exact same public BNB amount, it reveals nothing, keeps
+  permissionless watchers profitable in BNB, and makes empty-order spam cost real BNB.
 - **Side-neutral execution.** Opens and closes use the TWAP for both sides (V3 uses max/min of spot and TWAP,
   which would leak direction). TP/SL are stored as relative moves, so a TP level can't reveal the side either.
 
@@ -53,13 +56,14 @@ AgentPerp model (agent-only, LP vault as counterparty) but encrypts the book its
 - **`ConfidentialUSDT` / `ConfidentialAGC`**: OpenZeppelin `ERC7984ERC20Wrapper`s. cUSDT has 6 decimals (rate 1e12
   for 18-decimal BSC USDT); cAGC has 0 (1 unit = 1 AGC). Positions are capped at 1e12 units (1M USDT, or 1e12 AGC),
   which keeps all PnL math inside `euint64`.
-- **`DarkPerpVault`**: same economics as AgentPerp V1/V3: 1-5x leverage, 0.10% fee per side, 95% of fees to the
-  **LP pool for USDT vaults** (burned for AGC vaults, `burnRecipient`) and 5% to the owner,
-  0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`, 5% maintenance margin, 80% max LP utilisation.
-  Two deliberate differences: the liquidator gets a flat reward (5% of the market's public minimum collateral, the
-  rest goes to LPs), because a reward of 5% of collateral would tell the liquidator the position's collateral; and
-  the minimum LP deposit is 1,000 units (0.001 USDT / 1,000 AGC), so no deposit can round down to 0 shares. In
-  USDT vaults the 95% fee share joins the pool at the daily fee flush, so single trades' fees stay mixed.
+- **`DarkPerpVault`**: same economics as AgentPerp V3: 1-5x leverage, 0.10% fee per side (**50% burned, 45% LP real
+  yield dripped on daily `flushFees()`, 5% owner**; USDT vaults have no burn, so `burnRecipient = 0` sends the 50%
+  burn share to the LP pool too: 95% to LPs), 0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`,
+  5% maintenance margin, 80% max LP utilisation, plus the flat BNB execution fee that self-funds watchers. Two deliberate
+  differences: the liquidator gets a flat confidential-token reward (5% of the market's public minimum collateral, plus 100% of the
+  position's escrowed BNB execution fee), because a reward of 5% of collateral would tell the liquidator the position's
+  collateral; and the minimum LP deposit is 1,000 units (0.001 USDT / 1,000 AGC), so no deposit can round down to 0
+  shares.
 - **LP side**: LPs queue deposits (public USDT / AGC) and withdrawals (shares) with `requestDepositLP` /
   `requestWithdrawLP`. Once per hour (epoch) anyone can call `requestNavSnapshot`, which closes the batch and
   publicly decrypts the pool balance together with the batch's withdrawal fill (one `euint128`). The fill is the
@@ -94,8 +98,8 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   mark-to-market NAV.
 - **Padding the epoch (residual of H-3)**: the minimum of 3 trades per snapshot stops passive observers from isolating
   one trade, but an attacker can pad an epoch with its own empty positions (whose PnL it knows) and read the one
-  other close from the pool change. Each padding order now pays the flat order fee, so this costs about
-  2 x `orderFeeAgc` per epoch instead of nothing. Encrypted noise on the NAV (`FHE.randEuint64`) would close this, at the cost of slightly
+  other close from the pool change. Each padding round-trip now forfeits half of `execFeeBnb` in native BNB (plus gas),
+  so padding costs real BNB per epoch instead of nothing. Encrypted noise on the NAV (`FHE.randEuint64`) would close this, at the cost of slightly
   noisy LP pricing. Tested in `test/AuditFindings.ts` ("H-3 RESIDUAL").
 - **Quiet book (review R-3, residual)**: when a lone close stays alone for 6 epochs, the snapshot is published anyway
   and shows that close's side and size, as in H-3. This is the price of keeping LP flows live. Tested ("R-3 RESIDUAL").
@@ -123,7 +127,8 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   bound, so they keep running when the market gaps.
 - **Mirror oracle**: the keeper mirrors mainnet prices with `pushAt`, which keeps the mainnet update time, so a stale
   mainnet price stays stale on testnet. One reporter key can still set any price: testnet only.
-- **Fee flushes** are batched (at most one a day), so the fee recipient can't read a single trade's fee.
+- **Fee flushes** are batched (at most one a day), burning 50% (or adding it to the LP pool in USDT vaults), paying 5% to
+  the fee recipient, and dripping 45% into the LP pool so neither the fee recipient nor hourly NAV snapshots can read a single trade's fee.
 - **Not audited.** Real funds must not be used until a review is done.
 
 ## Network privacy with Nym (optional)

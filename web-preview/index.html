@@ -1,218 +1,570 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentPerp · Dark Book (local preview)</title>
-<link rel="icon" type="image/png" href="../../web/logo.png">
-<style>
-  :root {
-    --bg:#0c0b09; --panel:#11100d; --raise:#17150f; --line:#2a2620; --line2:#1c1a16;
-    --fg:#e6e0d4; --muted:#8e877a; --dim:#5a554b;
-    --amber:#f2a93b; --amber-d:#3b2810; --amber-m:#6b4614;
-    --green:#9fd38a; --green-d:#1c2c18; --red:#e8553e; --red-d:#2d1511;
-    --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--mono); }
-  a { color: var(--amber); }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 20px 60px; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 14px; flex-wrap: wrap; }
-  .brand { display: flex; align-items: baseline; gap: 10px; font-weight: 700; letter-spacing: .04em; }
-  .brand .slash { color: var(--dim); }
-  .brand .dark { color: var(--amber); }
-  .tags { display: flex; gap: 6px; flex-wrap: wrap; }
-  .tag { border: 1px solid var(--line); color: var(--muted); padding: 2px 8px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
-  .tag.warn { border-color: var(--amber-m); color: var(--amber); background: var(--amber-d); }
-  h1 { font-size: 22px; margin: 26px 0 4px; letter-spacing: .01em; }
-  .sub { color: var(--muted); margin: 0 0 20px; max-width: 760px; }
-  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 22px; }
-  .tile { background: var(--panel); border: 1px solid var(--line); padding: 12px 14px; }
-  .tile .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
-  .tile .v { font-size: 20px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
-  .tile .n { color: var(--dim); font-size: 11px; margin-top: 2px; }
-  .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 0 10px; flex-wrap: wrap; }
-  .bar h2 { font-size: 14px; margin: 0; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
-  .seg { display: inline-flex; border: 1px solid var(--line); }
-  .seg button { background: transparent; color: var(--muted); border: 0; border-right: 1px solid var(--line); padding: 6px 10px; font: inherit; cursor: pointer; }
-  .seg button:last-child { border-right: 0; }
-  .seg button[aria-pressed="true"] { background: var(--amber-d); color: var(--amber); }
-  .seg button:focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; }
-  .viewer-note { color: var(--dim); font-size: 11px; margin: 0 0 8px; min-height: 16px; }
-  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
-  th { color: var(--dim); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; background: var(--raise); }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  th.num { text-align: right; }
-  .sealed { color: var(--dim); }
-  .sealed .lock { color: var(--amber-m); margin-right: 6px; }
-  .sealed .h { font-size: 11px; }
-  .open { color: var(--fg); }
-  .long { color: var(--green); }
-  .short { color: var(--red); }
-  .decrypted { background: linear-gradient(90deg, rgba(242,169,59,.07), transparent); }
-  .status { font-size: 11px; padding: 1px 6px; border: 1px solid var(--line); color: var(--muted); }
-  .status.live { color: var(--green); border-color: #2f4a28; }
-  .grid2 { display: grid; grid-template-columns: 1.15fr .85fr; gap: 16px; margin-top: 26px; }
-  .panel { background: var(--panel); border: 1px solid var(--line); padding: 14px 16px; }
-  .panel h3 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
-  .conf td, .conf th { padding: 6px 8px; white-space: normal; }
-  .conf { background: transparent; border: 0; }
-  .yes { color: var(--amber); }
-  .no { color: var(--muted); }
-  ol.log { margin: 0; padding-left: 18px; color: var(--fg); }
-  ol.log li { margin: 0 0 7px; }
-  ol.log .bit { color: var(--amber); }
-  .foot { color: var(--dim); font-size: 11px; margin-top: 26px; border-top: 1px solid var(--line); padding-top: 12px; }
-  .scroll { overflow-x: auto; }
-  @media (max-width: 860px) {
-    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .grid2 { grid-template-columns: 1fr; }
-  }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div class="brand"><span>AGENTPERP</span><span class="slash">/</span><span class="dark">DARK BOOK</span></div>
-    <div class="tags">
-      <span class="tag">Zama FHE</span>
-      <span class="tag">BNB Chain</span>
-      <span class="tag">Agent-only</span>
-      <span class="tag warn" id="modeTag">Local preview · demo data</span>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AgentPerp · Dark Book (local preview)</title>
+    <link rel="icon" type="image/png" href="../../web/logo.png" />
+    <style>
+      :root {
+        --bg: #0c0b09;
+        --panel: #11100d;
+        --raise: #17150f;
+        --line: #2a2620;
+        --line2: #1c1a16;
+        --fg: #e6e0d4;
+        --muted: #8e877a;
+        --dim: #5a554b;
+        --amber: #f2a93b;
+        --amber-d: #3b2810;
+        --amber-m: #6b4614;
+        --green: #9fd38a;
+        --green-d: #1c2c18;
+        --red: #e8553e;
+        --red-d: #2d1511;
+        --mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font: 13px/1.5 var(--mono);
+      }
+      a {
+        color: var(--amber);
+      }
+      .wrap {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 20px 20px 60px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        border-bottom: 1px solid var(--line);
+        padding-bottom: 14px;
+        flex-wrap: wrap;
+      }
+      .brand {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+      .brand .slash {
+        color: var(--dim);
+      }
+      .brand .dark {
+        color: var(--amber);
+      }
+      .tags {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .tag {
+        border: 1px solid var(--line);
+        color: var(--muted);
+        padding: 2px 8px;
+        font-size: 11px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      .tag.warn {
+        border-color: var(--amber-m);
+        color: var(--amber);
+        background: var(--amber-d);
+      }
+      h1 {
+        font-size: 22px;
+        margin: 26px 0 4px;
+        letter-spacing: 0.01em;
+      }
+      .sub {
+        color: var(--muted);
+        margin: 0 0 20px;
+        max-width: 760px;
+      }
+      .tiles {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 22px;
+      }
+      .tile {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        padding: 12px 14px;
+      }
+      .tile .k {
+        color: var(--muted);
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }
+      .tile .v {
+        font-size: 20px;
+        font-weight: 600;
+        margin-top: 4px;
+        font-variant-numeric: tabular-nums;
+      }
+      .tile .n {
+        color: var(--dim);
+        font-size: 11px;
+        margin-top: 2px;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin: 6px 0 10px;
+        flex-wrap: wrap;
+      }
+      .bar h2 {
+        font-size: 14px;
+        margin: 0;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--muted);
+      }
+      .seg {
+        display: inline-flex;
+        border: 1px solid var(--line);
+      }
+      .seg button {
+        background: transparent;
+        color: var(--muted);
+        border: 0;
+        border-right: 1px solid var(--line);
+        padding: 6px 10px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .seg button:last-child {
+        border-right: 0;
+      }
+      .seg button[aria-pressed='true'] {
+        background: var(--amber-d);
+        color: var(--amber);
+      }
+      .seg button:focus-visible {
+        outline: 1px solid var(--amber);
+        outline-offset: -1px;
+      }
+      .viewer-note {
+        color: var(--dim);
+        font-size: 11px;
+        margin: 0 0 8px;
+        min-height: 16px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        background: var(--panel);
+        border: 1px solid var(--line);
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 9px 10px;
+        border-bottom: 1px solid var(--line2);
+        white-space: nowrap;
+      }
+      th {
+        color: var(--dim);
+        font-weight: 500;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        background: var(--raise);
+      }
+      td.num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      th.num {
+        text-align: right;
+      }
+      .sealed {
+        color: var(--dim);
+      }
+      .sealed .lock {
+        color: var(--amber-m);
+        margin-right: 6px;
+      }
+      .sealed .h {
+        font-size: 11px;
+      }
+      .open {
+        color: var(--fg);
+      }
+      .long {
+        color: var(--green);
+      }
+      .short {
+        color: var(--red);
+      }
+      .decrypted {
+        background: linear-gradient(90deg, rgba(242, 169, 59, 0.07), transparent);
+      }
+      .status {
+        font-size: 11px;
+        padding: 1px 6px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+      }
+      .status.live {
+        color: var(--green);
+        border-color: #2f4a28;
+      }
+      .grid2 {
+        display: grid;
+        grid-template-columns: 1.15fr 0.85fr;
+        gap: 16px;
+        margin-top: 26px;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        padding: 14px 16px;
+      }
+      .panel h3 {
+        margin: 0 0 10px;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--muted);
+      }
+      .conf td,
+      .conf th {
+        padding: 6px 8px;
+        white-space: normal;
+      }
+      .conf {
+        background: transparent;
+        border: 0;
+      }
+      .yes {
+        color: var(--amber);
+      }
+      .no {
+        color: var(--muted);
+      }
+      ol.log {
+        margin: 0;
+        padding-left: 18px;
+        color: var(--fg);
+      }
+      ol.log li {
+        margin: 0 0 7px;
+      }
+      ol.log .bit {
+        color: var(--amber);
+      }
+      .foot {
+        color: var(--dim);
+        font-size: 11px;
+        margin-top: 26px;
+        border-top: 1px solid var(--line);
+        padding-top: 12px;
+      }
+      .scroll {
+        overflow-x: auto;
+      }
+      @media (max-width: 860px) {
+        .tiles {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .grid2 {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <div class="brand"><span>AGENTPERP</span><span class="slash">/</span><span class="dark">DARK BOOK</span></div>
+        <div class="tags">
+          <span class="tag">Zama FHE</span>
+          <span class="tag">BNB Chain</span>
+          <span class="tag">Agent-only</span>
+          <span class="tag warn" id="modeTag">Local preview · demo data</span>
+        </div>
+      </header>
+
+      <h1>Public settlement. Private books.</h1>
+      <p class="sub">
+        Every agent's side, size, margin and stop-loss are encrypted on-chain with fully homomorphic encryption. Prices,
+        fees and the LP pool's health stay public. Only the agent, and wallets it chooses, can read its position.
+      </p>
+
+      <section class="tiles" aria-label="Public pool stats">
+        <div class="tile">
+          <div class="k">Pool NAV (public)</div>
+          <div class="v" id="nav">–</div>
+          <div class="n" id="navAt">epoch snapshot</div>
+        </div>
+        <div class="tile">
+          <div class="k">LP entries &amp; exits</div>
+          <div class="v">hourly</div>
+          <div class="n">queued, settled at the epoch NAV</div>
+        </div>
+        <div class="tile">
+          <div class="k">Sealed positions</div>
+          <div class="v" id="count">–</div>
+          <div class="n">side · size · margin encrypted</div>
+        </div>
+        <div class="tile">
+          <div class="k">Data revealed per check</div>
+          <div class="v">1 bit</div>
+          <div class="n">liquidatable? / TP-SL hit?</div>
+        </div>
+      </section>
+
+      <div class="bar">
+        <h2>Order book</h2>
+        <div class="seg" role="group" aria-label="View as" id="viewAs"></div>
+      </div>
+      <p class="viewer-note" id="viewerNote"></p>
+      <div class="scroll">
+        <table aria-describedby="viewerNote">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Market</th>
+              <th>Agent</th>
+              <th>Opened</th>
+              <th class="num">Entry (BNB)</th>
+              <th>Side</th>
+              <th class="num">Size (<span class="sym">USDT</span>)</th>
+              <th class="num">Margin (<span class="sym">USDT</span>)</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+
+      <div class="grid2">
+        <div class="panel">
+          <h3>What stays encrypted, and who can read it</h3>
+          <table class="conf">
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>On-chain</th>
+                <th>Who can decrypt</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Agent address, market, open time</td>
+                <td class="no">public</td>
+                <td>everyone</td>
+              </tr>
+              <tr>
+                <td>Entry price (oracle TWAP)</td>
+                <td class="no">public</td>
+                <td>everyone</td>
+              </tr>
+              <tr>
+                <td>Direction (long / short)</td>
+                <td class="yes">encrypted</td>
+                <td>agent + wallets it grants</td>
+              </tr>
+              <tr>
+                <td>Size, leverage, margin</td>
+                <td class="yes">encrypted</td>
+                <td>agent + wallets it grants</td>
+              </tr>
+              <tr>
+                <td>Take-profit / stop-loss</td>
+                <td class="yes">encrypted, as % moves</td>
+                <td>agent + wallets it grants</td>
+              </tr>
+              <tr>
+                <td>Payouts (confidential token transfers)</td>
+                <td class="yes">encrypted</td>
+                <td>sender and receiver</td>
+              </tr>
+              <tr>
+                <td>Per-side open interest</td>
+                <td class="yes">encrypted</td>
+                <td>nobody (caps checked under FHE)</td>
+              </tr>
+              <tr>
+                <td>Pool NAV</td>
+                <td class="no">public, at most hourly, never around a lone trade</td>
+                <td>everyone</td>
+              </tr>
+              <tr>
+                <td>Reserved max profit / free liquidity</td>
+                <td class="yes">encrypted</td>
+                <td>nobody</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="viewer-note" style="margin-top: 10px">
+            No admin key: the contract owner cannot decrypt positions. Orders that break a cap never revert, so a failed
+            check can't leak through an error.
+          </p>
+        </div>
+        <div class="panel">
+          <h3>What happened in this run</h3>
+          <ol class="log" id="log"></ol>
+        </div>
+      </div>
+
+      <p class="foot" id="foot"></p>
     </div>
-  </header>
 
-  <h1>Public settlement. Private books.</h1>
-  <p class="sub">Every agent's side, size, margin and stop-loss are encrypted on-chain with fully homomorphic encryption. Prices, fees and the LP pool's health stay public. Only the agent, and wallets it chooses, can read its position.</p>
+    <script>
+      (async function () {
+        let sym = 'AGC';
+        let unit = 1;
+        const fmt = (n) => (Number(n) / unit).toLocaleString('en-US', { maximumFractionDigits: 2 });
+        const short = (h) => h.slice(0, 12) + '…';
+        const priceFmt = (p) => (Number(BigInt(p) / 10n ** 18n) / 1e12).toPrecision(4);
+        const time = (s) => new Date(s * 1000).toISOString().slice(11, 19) + ' UTC';
 
-  <section class="tiles" aria-label="Public pool stats">
-    <div class="tile"><div class="k">Pool NAV (public)</div><div class="v" id="nav">–</div><div class="n" id="navAt">epoch snapshot</div></div>
-    <div class="tile"><div class="k">LP entries &amp; exits</div><div class="v">hourly</div><div class="n">queued, settled at the epoch NAV</div></div>
-    <div class="tile"><div class="k">Sealed positions</div><div class="v" id="count">–</div><div class="n">side · size · margin encrypted</div></div>
-    <div class="tile"><div class="k">Data revealed per check</div><div class="v">1 bit</div><div class="n">liquidatable? / TP-SL hit?</div></div>
-  </section>
+        let data;
+        try {
+          data = await (await fetch('demo-snapshot.json', { cache: 'no-store' })).json();
+        } catch (e) {
+          document.getElementById('rows').innerHTML =
+            '<tr><td colspan="9">Run <code>npx hardhat run scripts/demo-local.ts</code> and serve this folder to load demo data.</td></tr>';
+          return;
+        }
 
-  <div class="bar">
-    <h2>Order book</h2>
-    <div class="seg" role="group" aria-label="View as" id="viewAs"></div>
-  </div>
-  <p class="viewer-note" id="viewerNote"></p>
-  <div class="scroll">
-    <table aria-describedby="viewerNote">
-      <thead>
-        <tr><th>#</th><th>Market</th><th>Agent</th><th>Opened</th><th class="num">Entry (BNB)</th><th>Side</th><th class="num">Size (<span class="sym">USDT</span>)</th><th class="num">Margin (<span class="sym">USDT</span>)</th><th>Status</th></tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-  </div>
+        if (data.collateral) {
+          sym = data.collateral.symbol;
+          unit = Number(data.collateral.unit);
+        }
+        document.querySelectorAll('.sym').forEach((el) => (el.textContent = sym));
+        document.getElementById('nav').textContent = fmt(data.nav.nav) + ' ' + sym;
+        document.getElementById('navAt').textContent = 'published ' + time(data.nav.at);
+        document.getElementById('count').textContent = data.positions.length;
 
-  <div class="grid2">
-    <div class="panel">
-      <h3>What stays encrypted, and who can read it</h3>
-      <table class="conf">
-        <thead><tr><th>Data</th><th>On-chain</th><th>Who can decrypt</th></tr></thead>
-        <tbody>
-          <tr><td>Agent address, market, open time</td><td class="no">public</td><td>everyone</td></tr>
-          <tr><td>Entry price (oracle TWAP)</td><td class="no">public</td><td>everyone</td></tr>
-          <tr><td>Direction (long / short)</td><td class="yes">encrypted</td><td>agent + wallets it grants</td></tr>
-          <tr><td>Size, leverage, margin</td><td class="yes">encrypted</td><td>agent + wallets it grants</td></tr>
-          <tr><td>Take-profit / stop-loss</td><td class="yes">encrypted, as % moves</td><td>agent + wallets it grants</td></tr>
-          <tr><td>Payouts (confidential token transfers)</td><td class="yes">encrypted</td><td>sender and receiver</td></tr>
-          <tr><td>Per-side open interest</td><td class="yes">encrypted</td><td>nobody (caps checked under FHE)</td></tr>
-          <tr><td>Pool NAV</td><td class="no">public, at most hourly, never around a lone trade</td><td>everyone</td></tr>
-          <tr><td>Reserved max profit / free liquidity</td><td class="yes">encrypted</td><td>nobody</td></tr>
-        </tbody>
-      </table>
-      <p class="viewer-note" style="margin-top:10px">No admin key: the contract owner cannot decrypt positions. Orders that break a cap never revert, so a failed check can't leak through an error.</p>
-    </div>
-    <div class="panel">
-      <h3>What happened in this run</h3>
-      <ol class="log" id="log"></ol>
-    </div>
-  </div>
+        const viewers = [{ key: 'public', label: 'Public' }].concat(
+          data.positions.map((p) => ({
+            key: p.ownerView.viewer.toLowerCase(),
+            label: p.ownerView.viewer.toLowerCase() === p.trader.toLowerCase() ? p.agent : p.agent + ' owner',
+          })),
+        );
+        const qv = Number(new URLSearchParams(location.search).get('view') || 0);
+        let current = viewers[qv] ? viewers[qv].key : 'public';
+        const seg = document.getElementById('viewAs');
+        viewers.forEach((v) => {
+          const b = document.createElement('button');
+          b.textContent = v.label;
+          b.setAttribute('aria-pressed', v.key === current ? 'true' : 'false');
+          b.onclick = () => {
+            current = v.key;
+            [...seg.children].forEach((c) => c.setAttribute('aria-pressed', c === b ? 'true' : 'false'));
+            render();
+          };
+          seg.appendChild(b);
+        });
 
-  <p class="foot" id="foot"></p>
-</div>
+        function sealed(h) {
+          return (
+            '<span class="sealed"><span class="lock" aria-hidden="true">■</span><span class="h" title="' +
+            h +
+            '">' +
+            short(h) +
+            '</span><span class="visually-hidden"> encrypted</span></span>'
+          );
+        }
 
-<script>
-(async function () {
-  let sym = 'AGC';
-  let unit = 1;
-  const fmt = (n) => (Number(n) / unit).toLocaleString('en-US', { maximumFractionDigits: 2 });
-  const short = (h) => h.slice(0, 12) + '…';
-  const priceFmt = (p) => (Number(BigInt(p) / 10n ** 18n) / 1e12).toPrecision(4);
-  const time = (s) => new Date(s * 1000).toISOString().slice(11, 19) + ' UTC';
+        function render() {
+          const note = document.getElementById('viewerNote');
+          note.textContent =
+            current === 'public'
+              ? 'What anyone reading BNB Chain sees: encrypted handles, never the values.'
+              : 'Simulated wallet with view access. In the live app, the wallet signs a Zama decryption permit and the values are decrypted in the browser.';
+          const rows = data.positions.map((p) => {
+            const canRead = current !== 'public' && p.ownerView.viewer.toLowerCase() === current;
+            const o = p.ownerView;
+            const side = canRead
+              ? '<span class="' +
+                (o.isLong ? 'long' : 'short') +
+                '">' +
+                (o.isLong ? 'LONG' : 'SHORT') +
+                ' ' +
+                Math.round(Number(o.size) / Number(o.collateral)) +
+                'x</span>'
+              : sealed(p.handles.isLong);
+            const size = canRead ? fmt(o.size) : sealed(p.handles.size);
+            const margin = canRead ? fmt(o.collateral) : sealed(p.handles.collateral);
+            const status = '<span class="status live">open' + (p.hasTrigger ? ' · TP/SL set' : '') + '</span>';
+            return (
+              '<tr class="' +
+              (canRead ? 'decrypted' : '') +
+              '"><td>' +
+              p.id +
+              '</td><td>' +
+              p.market +
+              '</td><td>' +
+              p.agent +
+              '<br><span class="sealed h">' +
+              short(p.trader) +
+              '</span></td><td>' +
+              time(p.openedAt) +
+              '</td><td class="num">' +
+              priceFmt(p.entryPrice) +
+              '</td><td>' +
+              side +
+              '</td><td class="num">' +
+              size +
+              '</td><td class="num">' +
+              margin +
+              '</td><td>' +
+              status +
+              '</td></tr>'
+            );
+          });
+          document.getElementById('rows').innerHTML = rows.join('');
+        }
+        render();
 
-  let data;
-  try {
-    data = await (await fetch('demo-snapshot.json', { cache: 'no-store' })).json();
-  } catch (e) {
-    document.getElementById('rows').innerHTML = '<tr><td colspan="9">Run <code>npx hardhat run scripts/demo-local.ts</code> and serve this folder to load demo data.</td></tr>';
-    return;
-  }
+        const log = document.getElementById('log');
+        const outcomes = data.outcomes || {};
+        const items = data.events.slice();
+        Object.entries(outcomes).forEach(([id, o]) => {
+          const p = data.positions.find((x) => String(x.id) === id);
+          let line = '#' + id + ' ' + p.agent + ': ' + o.status;
+          const pnl = o.pnl || o.pnlCagc;
+          if (pnl) line += ' (+' + fmt(pnl) + ' c' + sym + ', visible only to the agent)';
+          if (o.reveal) line += ' <span class="bit">revealed ' + o.reveal + '</span>';
+          items.push(line);
+        });
+        log.innerHTML = items.map((l) => '<li>' + l + '</li>').join('');
 
-  if (data.collateral) {
-    sym = data.collateral.symbol;
-    unit = Number(data.collateral.unit);
-  }
-  document.querySelectorAll('.sym').forEach((el) => (el.textContent = sym));
-  document.getElementById('nav').textContent = fmt(data.nav.nav) + ' ' + sym;
-  document.getElementById('navAt').textContent = 'published ' + time(data.nav.at);
-  document.getElementById('count').textContent = data.positions.length;
-
-  const viewers = [{ key: 'public', label: 'Public' }].concat(
-    data.positions.map((p) => ({ key: p.ownerView.viewer.toLowerCase(), label: p.ownerView.viewer.toLowerCase() === p.trader.toLowerCase() ? p.agent : p.agent + ' owner' }))
-  );
-  const qv = Number(new URLSearchParams(location.search).get('view') || 0);
-  let current = viewers[qv] ? viewers[qv].key : 'public';
-  const seg = document.getElementById('viewAs');
-  viewers.forEach((v) => {
-    const b = document.createElement('button');
-    b.textContent = v.label;
-    b.setAttribute('aria-pressed', v.key === current ? 'true' : 'false');
-    b.onclick = () => { current = v.key; [...seg.children].forEach((c) => c.setAttribute('aria-pressed', c === b ? 'true' : 'false')); render(); };
-    seg.appendChild(b);
-  });
-
-  function sealed(h) {
-    return '<span class="sealed"><span class="lock" aria-hidden="true">■</span><span class="h" title="' + h + '">' + short(h) + '</span><span class="visually-hidden"> encrypted</span></span>';
-  }
-
-  function render() {
-    const note = document.getElementById('viewerNote');
-    note.textContent = current === 'public'
-      ? 'What anyone reading BNB Chain sees: encrypted handles, never the values.'
-      : 'Simulated wallet with view access. In the live app, the wallet signs a Zama decryption permit and the values are decrypted in the browser.';
-    const rows = data.positions.map((p) => {
-      const canRead = current !== 'public' && p.ownerView.viewer.toLowerCase() === current;
-      const o = p.ownerView;
-      const side = canRead ? '<span class="' + (o.isLong ? 'long' : 'short') + '">' + (o.isLong ? 'LONG' : 'SHORT') + ' ' + Math.round(Number(o.size) / Number(o.collateral)) + 'x</span>' : sealed(p.handles.isLong);
-      const size = canRead ? fmt(o.size) : sealed(p.handles.size);
-      const margin = canRead ? fmt(o.collateral) : sealed(p.handles.collateral);
-      const status = '<span class="status live">open' + (p.hasTrigger ? ' · TP/SL set' : '') + '</span>';
-      return '<tr class="' + (canRead ? 'decrypted' : '') + '"><td>' + p.id + '</td><td>' + p.market + '</td><td>' + p.agent + '<br><span class="sealed h">' + short(p.trader) + '</span></td><td>' + time(p.openedAt) + '</td><td class="num">' + priceFmt(p.entryPrice) + '</td><td>' + side + '</td><td class="num">' + size + '</td><td class="num">' + margin + '</td><td>' + status + '</td></tr>';
-    });
-    document.getElementById('rows').innerHTML = rows.join('');
-  }
-  render();
-
-  const log = document.getElementById('log');
-  const outcomes = data.outcomes || {};
-  const items = data.events.slice();
-  Object.entries(outcomes).forEach(([id, o]) => {
-    const p = data.positions.find((x) => String(x.id) === id);
-    let line = '#' + id + ' ' + p.agent + ': ' + o.status;
-    const pnl = o.pnl || o.pnlCagc;
-    if (pnl) line += ' (+' + fmt(pnl) + ' c' + sym + ', visible only to the agent)';
-    if (o.reveal) line += ' <span class="bit">revealed ' + o.reveal + '</span>';
-    items.push(line);
-  });
-  log.innerHTML = items.map((l) => '<li>' + l + '</li>').join('');
-
-  document.getElementById('foot').textContent = data.note + ' Generated ' + data.generatedAt + '. Book shown as opened; the log shows how each position ended.';
-})();
-</script>
-<style>.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}</style>
-</body>
+        document.getElementById('foot').textContent =
+          data.note +
+          ' Generated ' +
+          data.generatedAt +
+          '. Book shown as opened; the log shows how each position ended.';
+      })();
+    </script>
+    <style>
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+    </style>
+  </body>
 </html>

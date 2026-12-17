@@ -60,8 +60,8 @@ const vault = await viem.deployContract('DarkPerpVault', [
   oracle.address,
   deployer.account.address,
   deployer.account.address,
+  // AGC: the 50% burn share is burned. USDT: it goes to the LP pool (95% of fees to LPs).
   kind === 'agc' ? '0x000000000000000000000000000000000000dEaD' : '0x0000000000000000000000000000000000000000',
-  preset.orderFee,
 ]);
 await oracle.write.setReporter([keeperW.account.address, true]);
 const d: Deployment = {
@@ -102,7 +102,7 @@ const lp = await contractsFor(conn, d, lpWallet);
 await lp.registry.write.register(['lp-agent']);
 await lp.asset.write.faucet();
 await lp.asset.write.approve([vault.address, LP_TOKENS * 10n ** 18n]);
-await lp.vault.write.requestDepositLP([LP_TOKENS * 10n ** 18n]);
+await lp.vault.write.requestDepositLP([LP_TOKENS * 10n ** 18n], { value: await vault.read.execFeeBnb() });
 await keeper.publishNav(); // first epoch NAV settles the queued deposit
 await lp.vault.write.claimLp([1n, lpWallet.account.address]);
 log(
@@ -207,7 +207,9 @@ await networkHelpers.time.increase(86_400); // next epochs: NAV once per hour, f
 await keeper.publishNav();
 await vault.write.flushFees();
 log(
-  `Fees flushed: 95% ${kind === 'usdt' ? 'added to the LP pool' : 'burned'}, 5% to the fee recipient (amounts stay encrypted)`,
+  kind === 'usdt'
+    ? 'Fees flushed: 95% to the LP pool, 5% to the fee recipient (amounts stay encrypted)'
+    : 'Fees flushed: 50% burned, 45% dripped to the LP pool, 5% to the fee recipient (amounts stay encrypted)',
 );
 
 console.log(`\n=== Final c${preset.symbol} balances (decrypted by each owner) ===`);

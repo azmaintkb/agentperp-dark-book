@@ -1,7 +1,7 @@
 // Deploys the Dark Book stack and records it in deployments/<network>.json.
 //
-//   DARK_COLLATERAL=usdt (default) or agc picks the collateral. USDT vaults add 95% of fees to the LP pool;
-//   AGC vaults burn it. Each collateral is its own vault; deploy twice for both.
+//   DARK_COLLATERAL=usdt (default) or agc picks the collateral. Trade fees split 50% burn / 45% LP / 5% owner;
+//   USDT vaults send the burn share to the LP pool too. Each collateral is its own vault; deploy twice for both.
 //   Local / testnet (default): deploys a test token (TestUSDT / TestAGC), TestAgentRegistry (self-register)
 //   and MirrorPriceOracle.
 //   Mainnet-style (set all three): DARK_ASSET, DARK_REGISTRY, DARK_ORACLE point at existing contracts
@@ -55,7 +55,7 @@ if (useExternal) {
 }
 
 const cToken = await viem.deployContract(preset.wrapper, [asset]);
-// USDT: 95% of fees to the LP pool (address 0). AGC: burned (0x...dEaD).
+// Trade fees split 50/45/5. USDT: the 50% burn share also goes to the LP pool (address 0). AGC: burned (0x...dEaD).
 const burnRecipient =
   process.env.DARK_BURN_RECIPIENT ?? (kind === 'agc' ? '0x000000000000000000000000000000000000dEaD' : zeroAddress);
 const vault = await viem.deployContract('DarkPerpVault', [
@@ -65,7 +65,6 @@ const vault = await viem.deployContract('DarkPerpVault', [
   deployer.account.address,
   feeRecipient,
   burnRecipient as Address,
-  preset.orderFee,
 ]);
 
 const markets: Deployment['markets'] = [];
