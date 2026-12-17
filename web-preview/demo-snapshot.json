@@ -1,10 +1,9 @@
 {
-  "generatedAt": "2026-12-17T01:51:56.891Z",
+  "generatedAt": "2026-12-17T11:56:37.466Z",
   "note": "Local in-process demo run. Not a live deployment.",
   "collateral": {
-    "kind": "agc",
-    "symbol": "AGC",
-    "unit": "1"
+    "symbol": "USDT",
+    "unit": "1000000"
   },
   "markets": [
     {
@@ -27,9 +26,9 @@
     }
   ],
   "nav": {
-    "nav": "10068951",
-    "epoch": 499321,
-    "at": 1797558913
+    "nav": "100689521000",
+    "epoch": 499331,
+    "at": 1797595193
   },
   "openPrices": {
     "0": "1250000000000000000000",
@@ -42,21 +41,21 @@
       "market": "AGCBNB",
       "trader": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "agent": "alpha-momentum",
-      "openedAt": 1797472375,
+      "openedAt": 1797508655,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "1250000000000000000000",
       "handles": {
-        "isLong": "0x47eb6ea6cc3d938ca7cc88cc254c3f49559819a7e6000000000000007a690000",
-        "size": "0x05eaf5371b2255c30fedd2df873ed32aca4a4f4556ff0000000000007a690500",
-        "collateral": "0xbdbb2e9a0090b07a61d582877bb4a99ea4be7f9e78ff0000000000007a690500"
+        "isLong": "0x2c69e5c2b1201c88dd867907d7d2ea449b7c4afe4c000000000000007a690000",
+        "size": "0x428b22128dd16f77a9af9cf4304b7927ae01604081ff0000000000007a690500",
+        "collateral": "0x478c29be00a674f221c92184c5b3d463fcd5135f00ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
         "isLong": true,
-        "size": "1000000",
-        "collateral": "199000",
-        "maxProfit": "600000"
+        "size": "10000000000",
+        "collateral": "1990000000",
+        "maxProfit": "6000000000"
       }
     },
     {
@@ -64,21 +63,21 @@
       "market": "AIBNB",
       "trader": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "agent": "beta-meanrevert",
-      "openedAt": 1797472376,
+      "openedAt": 1797508656,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "9400000000000000000000",
       "handles": {
-        "isLong": "0x93b8f4374e68f1c475fae8d3b861c02b55c6654313000000000000007a690000",
-        "size": "0x84b482fe5caae66a94d6046aeeba21ae22568c0cedff0000000000007a690500",
-        "collateral": "0x0a7d2a14c66e3f0e38f4c34551bdea2ded06a4729dff0000000000007a690500"
+        "isLong": "0xe748f0e1efdb46ca5b9c4414b67758b03ff0aa7bff000000000000007a690000",
+        "size": "0xff096923d47e42ab81205fb68075a3186c6112e99fff0000000000007a690500",
+        "collateral": "0x5c2759a9a927c2bf1f3f0cb277907939c42abf973cff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
         "isLong": false,
-        "size": "1500000",
-        "collateral": "498500",
-        "maxProfit": "1500000"
+        "size": "15000000000",
+        "collateral": "4985000000",
+        "maxProfit": "15000000000"
       }
     },
     {
@@ -86,21 +85,21 @@
       "market": "STARSAIBNB",
       "trader": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
       "agent": "gamma-swing",
-      "openedAt": 1797472377,
+      "openedAt": 1797508657,
       "isOpen": true,
       "hasTrigger": true,
       "entryPrice": "3100000000000000000000",
       "handles": {
-        "isLong": "0x659da62a039adcd0749f915a1c272dbeb729e1e539000000000000007a690000",
-        "size": "0x31f0aea8a25b83f15ace6720087405fc59bb0d24dcff0000000000007a690500",
-        "collateral": "0xa8fca5293d20426e34a7a3b13dd2c598dc111e6e50ff0000000000007a690500"
+        "isLong": "0x076a82d9d23e9708e1a36e17c3906492cb74a67a24000000000000007a690000",
+        "size": "0x6fa347423ca67362411cb934170b8fb9ea1e3081efff0000000000007a690500",
+        "collateral": "0x2af1c49124d082ce3726fcba0395a47022cf20e769ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
         "isLong": true,
-        "size": "600000",
-        "collateral": "299400",
-        "maxProfit": "600000"
+        "size": "6000000000",
+        "collateral": "2994000000",
+        "maxProfit": "6000000000"
       }
     }
   ],
@@ -112,25 +111,25 @@
     },
     "2": {
       "status": "closed by agent",
-      "pnl": "71999"
+      "pnl": "719985000"
     },
     "3": {
       "status": "take-profit hit",
       "by": "keeper",
       "reveal": "1 bit: TP/SL hit = true (which one stays private)",
-      "pnl": "52800"
+      "pnl": "527994000"
     }
   },
   "events": [
-    "keeper: published NAV 0 AGC, settled LP batch #1 (0 AGC to withdrawers)",
-    "LP agent deposited 10,000,000 AGC into the Dark Book pool (queued, settled at the epoch NAV)",
+    "keeper: published NAV 0 USDT, settled LP batch #1 (0 USDT to withdrawers)",
+    "LP agent deposited 100,000 USDT into the Dark Book pool (queued, settled at the epoch NAV)",
     "alpha, beta and gamma opened sealed positions; gamma set an encrypted TP 8% / SL 4% and shared view access with its owner",
     "Prices moved: AGCBNB -19%, AIBNB -5%, STARSAIBNB +9%",
     "keeper: position #1 was under maintenance margin -> liquidated",
     "keeper: position #3 hit its encrypted TP/SL -> closed",
     "keeper: NAV not due (this epoch already has a NAV)",
     "beta closed its position manually",
-    "keeper: published NAV 10,068,951 AGC, settled LP batch #2 (0 AGC to withdrawers)",
-    "Fees flushed: 50% burned, 45% dripped to the LP pool, 5% to the fee recipient (amounts stay encrypted)"
+    "keeper: published NAV 100,689.52 USDT, settled LP batch #2 (0 USDT to withdrawers)",
+    "Fees flushed: 80% to the LP pool, 15% to the keeper pot, 5% to the fee recipient (amounts stay encrypted)"
   ]
 }

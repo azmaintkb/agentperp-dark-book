@@ -5,18 +5,21 @@ import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 
 import { network } from 'hardhat';
-import { parseEther, type Hex } from 'viem';
+import { parseUnits, type Hex } from 'viem';
 
 const PRICE = 10n ** 22n;
 const TRIGGER = 2;
 const pct = (bps: bigint) => (PRICE * (10_000n + bps)) / 10_000n;
+
+// Amounts are cUSDT units (6 decimals); the public test USDT has 18, so 1 unit = 1e12 wei.
+const unitsToWei = (units: string) => parseUnits(units, 12);
 
 void describe('Audit findings (reproductions)', async function () {
   const connection = await network.create();
   const { fhevm, viem, networkHelpers } = connection;
   const [owner, lp, alice, bob, keeper] = await viem.getWalletClients();
 
-  let agc: any, registry: any, oracle: any, cagc: any, vault: any;
+  let usdt: any, registry: any, oracle: any, cusdt: any, vault: any;
 
   const as = async (name: string, address: Hex, wallet: any): Promise<any> =>
     viem.getContractAt(name as any, address, { client: { wallet } });
@@ -26,15 +29,15 @@ void describe('Audit findings (reproductions)', async function () {
     await oracle.write.push([0n, spot, twap]);
   }
 
-  async function fundAgent(wallet: any, handle: string, wrapAgc: bigint) {
+  async function fundAgent(wallet: any, handle: string, wrapWei: bigint) {
     await (await as('TestAgentRegistry', registry.address, wallet)).write.register([handle]);
-    const agcW = await as('TestAGC', agc.address, wallet);
-    await agcW.write.faucet();
-    if (wrapAgc > 0n) {
-      await agcW.write.approve([cagc.address, wrapAgc]);
-      const cagcW = await as('ConfidentialAGC', cagc.address, wallet);
-      await cagcW.write.wrap([wallet.account.address, wrapAgc]);
-      await cagcW.write.setOperator([vault.address, 2n ** 47n]);
+    const usdtW = await as('TestUSDT', usdt.address, wallet);
+    await usdtW.write.faucet();
+    if (wrapWei > 0n) {
+      await usdtW.write.approve([cusdt.address, wrapWei]);
+      const cTokenW = await as('ConfidentialUSDT', cusdt.address, wallet);
+      await cTokenW.write.wrap([wallet.account.address, wrapWei]);
+      await cTokenW.write.setOperator([vault.address, 2n ** 47n]);
     }
   }
 
@@ -75,8 +78,8 @@ void describe('Audit findings (reproductions)', async function () {
   const decrypt64 = (handle: Hex, wallet: any, contract = vault.address) =>
     fhevm.helpers.decryptUint64({ euint64: handle, contractAddress: contract, userAddress: wallet.account.address });
   const sizeOf = async (id: bigint, wallet: any) => decrypt64((await vault.read.getPosition([id]))[7] as Hex, wallet);
-  const cagcBalance = async (wallet: any) =>
-    decrypt64(await cagc.read.confidentialBalanceOf([wallet.account.address]), wallet, cagc.address);
+  const tokenBalance = async (wallet: any) =>
+    decrypt64(await cusdt.read.confidentialBalanceOf([wallet.account.address]), wallet, cusdt.address);
 
   const EPOCH = 3_600;
   const lpV = () => V(lp);
@@ -92,31 +95,30 @@ void describe('Audit findings (reproductions)', async function () {
   }
 
   beforeEach(async function () {
-    agc = await viem.deployContract('TestAGC');
+    usdt = await viem.deployContract('TestUSDT');
     registry = await viem.deployContract('TestAgentRegistry');
     oracle = await viem.deployContract('MirrorPriceOracle', [owner.account.address]);
-    cagc = await viem.deployContract('ConfidentialAGC', [agc.address]);
+    cusdt = await viem.deployContract('ConfidentialUSDT', [usdt.address]);
     vault = await viem.deployContract('DarkPerpVault', [
-      cagc.address,
+      cusdt.address,
       registry.address,
       oracle.address,
       owner.account.address,
       owner.account.address,
-      '0x000000000000000000000000000000000000dEaD', // burn recipient (AGC: burned)
     ]);
     await oracle.write.setReporter([owner.account.address, true]);
     await push(PRICE);
     await vault.write.addMarket(['AGCBNB', 0, 1_000_000_000n, 5_000_000_000n, 1_000n]);
     await fundAgent(lp, 'lp', 0n);
-    await (await as('TestAGC', agc.address, lp)).write.approve([vault.address, parseEther('5000000')]);
+    await (await as('TestUSDT', usdt.address, lp)).write.approve([vault.address, unitsToWei('5000000')]);
     await (
       await lpV()
-    ).write.requestDepositLP([parseEther('5000000')], {
+    ).write.requestDepositLP([unitsToWei('5000000')], {
       value: (await vault.read.execFeeBnb()) as bigint,
     });
     await snapshot();
     await (await lpV()).write.claimLp([1n, lp.account.address]);
-    await fundAgent(alice, 'alice', parseEther('1000000'));
+    await fundAgent(alice, 'alice', unitsToWei('1000000'));
   });
 
   // ---------------------------------------------------------------- H-1
@@ -134,7 +136,7 @@ void describe('Audit findings (reproductions)', async function () {
     assert.equal(await vault.read.pendingNavHandle(), keeperHandle);
     await (await V(keeper)).write.finalizeNavSnapshot([dec.clearValue, dec.checkSignaturesArgs.decryptionProof]);
     await (await lpV()).write.claimLp([2n, lp.account.address]);
-    assert.equal(await cagcBalance(lp), 1_000n);
+    assert.equal(await tokenBalance(lp), 1_000n);
   });
 
   void it('H-1b FIXED: a trade between NAV request and finalize no longer voids the proof', async function () {
@@ -158,13 +160,13 @@ void describe('Audit findings (reproductions)', async function () {
     await push(pct(290n)); // TWAP converges to the spot that was already public at open
     await (await V(alice)).write.closePosition([id]);
     // on 8426d39 this paid the lag risk-free; the 2.9% spread charged at open now eats it
-    assert.ok((await cagcBalance(alice)) < 1_000_000n);
+    assert.ok((await tokenBalance(alice)) < 1_000_000n);
   });
 
   // ---------------------------------------------------------------- H-3
   void it('H-3 FIXED: NAV can no longer bracket a single trade, and opens are invisible in it', async function () {
     const { id } = await open(alice, false, 100_000n, 2); // secret: short, size 200k
-    await fundAgent(bob, 'bob', parseEther('1000000'));
+    await fundAgent(bob, 'bob', unitsToWei('1000000'));
     const b1 = await open(bob, true, 150_000n, 3);
     const b2 = await open(bob, false, 50_000n, 1);
     // same epoch: no second snapshot
@@ -187,7 +189,7 @@ void describe('Audit findings (reproductions)', async function () {
 
   void it('H-3 RESIDUAL: an attacker who pads an epoch with its own known trades can still isolate one close', async function () {
     const { id } = await open(alice, false, 100_000n, 2); // secret: short 200k
-    await fundAgent(bob, 'bob', parseEther('1000000'));
+    await fundAgent(bob, 'bob', unitsToWei('1000000'));
     const pad1 = await open(bob, true, 0n, 1);
     const pad2 = await open(bob, true, 0n, 1);
     await networkHelpers.time.increase(EPOCH);
@@ -233,7 +235,7 @@ void describe('Audit findings (reproductions)', async function () {
     await push(pct(-1_500n));
     await (await V(alice)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
     // on 8426d39 this paid ~+49k as if still +10%; now it settles at -15% (a 75k loss)
-    assert.ok((await cagcBalance(alice)) < 1_000_000n - 70_000n);
+    assert.ok((await tokenBalance(alice)) < 1_000_000n - 70_000n);
   });
 
   // ---------------------------------------------------------------- M-3
@@ -247,10 +249,10 @@ void describe('Audit findings (reproductions)', async function () {
   void it('M-4 FIXED (partly): a queued LP deposit is priced after the loss is realized', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // size 500k
     await push(pct(-1_500n), pct(-1_500n)); // -15%: unrealized loss 75k
-    await (await as('TestAGC', agc.address, alice)).write.approve([vault.address, parseEther('5000000')]);
+    await (await as('TestUSDT', usdt.address, alice)).write.approve([vault.address, unitsToWei('5000000')]);
     await (
       await V(alice)
-    ).write.requestDepositLP([parseEther('5000000')], {
+    ).write.requestDepositLP([unitsToWei('5000000')], {
       value: (await vault.read.execFeeBnb()) as bigint,
     });
     await networkHelpers.time.increase(61);
@@ -270,7 +272,7 @@ void describe('Audit findings (reproductions)', async function () {
     // market 1: per-side OI cap 1M
     await vault.write.addMarket(['TIGHT', 0, 1_000_000n, 1_000_000n, 1_000n]);
     await open(alice, true, 200_000n, 3, 1n); // secret: long 600k
-    await fundAgent(bob, 'bob', parseEther('1000000'));
+    await fundAgent(bob, 'bob', unitsToWei('1000000'));
     const probeLong = await open(bob, true, 100_000n, 5, 1n); // long 500k
     const probeShort = await open(bob, false, 100_000n, 5, 1n); // short 500k
     // bob decrypts his own probes: long rejected (OI > 500k on the long side), short accepted
@@ -346,12 +348,12 @@ void describe('Audit findings (reproductions)', async function () {
     assert.equal(s.fill, 2_500_000n);
     assert.notEqual((s.pool / 10n) * 8n - s.fill, 200_000n);
     await (await lpV()).write.claimLp([2n, lp.account.address]);
-    assert.equal(await cagcBalance(lp), 2_500_000n);
+    assert.equal(await tokenBalance(lp), 2_500_000n);
     assert.equal(await vault.read.lpShares([lp.account.address]), 2_500_000n);
   });
 
   void it('R-2 FIXED: empty orders no longer stall LP flows; a lone close delays them by 6 epochs at most', async function () {
-    await fundAgent(bob, 'bob', parseEther('1000000'));
+    await fundAgent(bob, 'bob', unitsToWei('1000000'));
     const pad = await open(bob, true, 0n, 1); // an open doesn't count
     await (await lpV()).write.requestWithdrawLP([1_000n], { value: (await vault.read.execFeeBnb()) as bigint });
     await networkHelpers.time.increase(EPOCH);
@@ -390,13 +392,13 @@ void describe('Audit findings (reproductions)', async function () {
     await open(alice, true, 100_000n, 5);
   });
 
-  void it('N-2 FIXED: LP deposits below 1,000 AGC are refused, so none can round down to 0 shares', async function () {
+  void it('N-2 FIXED: LP deposits below 1,000 units are refused, so none can round down to 0 shares', async function () {
     await fundAgent(bob, 'bob', 0n);
-    await (await as('TestAGC', agc.address, bob)).write.approve([vault.address, parseEther('2000')]);
+    await (await as('TestUSDT', usdt.address, bob)).write.approve([vault.address, unitsToWei('2000')]);
     const fee = (await vault.read.execFeeBnb()) as bigint;
-    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('1')], { value: fee }));
-    await assert.rejects((await V(bob)).write.requestDepositLP([parseEther('999')], { value: fee }));
-    await (await V(bob)).write.requestDepositLP([parseEther('1000')], { value: fee });
+    await assert.rejects((await V(bob)).write.requestDepositLP([unitsToWei('1')], { value: fee }));
+    await assert.rejects((await V(bob)).write.requestDepositLP([unitsToWei('999')], { value: fee }));
+    await (await V(bob)).write.requestDepositLP([unitsToWei('1000')], { value: fee });
   });
 
   void it('N-3 FIXED: a TP/SL close cannot be finalized during a spread spike; it waits until the spread narrows', async function () {
@@ -417,7 +419,7 @@ void describe('Audit findings (reproductions)', async function () {
     await push(twap); // spread back to 0: the same proof still works
     await (await V(bob)).write.finalizeTrigger([id, true, dec.checkSignaturesArgs.decryptionProof]);
     // 99,500 + 50,000 gain - 500 close fee
-    assert.equal(await cagcBalance(alice), 900_000n + 149_000n);
+    assert.equal(await tokenBalance(alice), 900_000n + 149_000n);
   });
 
   void it('N-6 FIXED: a trader can no longer exit through TP/SL at a lagging TWAP with a capped spread', async function () {
@@ -430,11 +432,11 @@ void describe('Audit findings (reproductions)', async function () {
       e.message.includes('PriceDeviationTooHigh'),
     );
     await (await V(alice)).write.closePosition([id]); // the only exit pays the full spread
-    assert.ok((await cagcBalance(alice)) - 900_000n < 40_000n);
+    assert.ok((await tokenBalance(alice)) - 900_000n < 40_000n);
   });
 
   void it('R-5 FIXED: an exit queue far above free liquidity still fills a fraction (8 steps down to 1/128)', async function () {
-    await fundAgent(bob, 'bob', parseEther('2000000'));
+    await fundAgent(bob, 'bob', unitsToWei('2000000'));
     await open(bob, true, 1_200_000n, 3); // maxProfit 3.6M of 4M capacity -> free ~400k
     const shares = (await vault.read.lpShares([lp.account.address])) as bigint;
     await (await lpV()).write.requestWithdrawLP([shares], { value: (await vault.read.execFeeBnb()) as bigint }); // want 5M: 4 steps stopped at 625k > free -> 0

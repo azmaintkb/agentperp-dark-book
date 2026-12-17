@@ -429,8 +429,8 @@
 
     <script>
       (async function () {
-        let sym = 'AGC';
-        let unit = 1;
+        let sym = 'USDT';
+        let unit = 1e6;
         const fmt = (n) => (Number(n) / unit).toLocaleString('en-US', { maximumFractionDigits: 2 });
         const short = (h) => h.slice(0, 12) + '…';
         const priceFmt = (p) => (Number(BigInt(p) / 10n ** 18n) / 1e12).toPrecision(4);
@@ -542,7 +542,7 @@
         Object.entries(outcomes).forEach(([id, o]) => {
           const p = data.positions.find((x) => String(x.id) === id);
           let line = '#' + id + ' ' + p.agent + ': ' + o.status;
-          const pnl = o.pnl || o.pnlCagc;
+          const pnl = o.pnl;
           if (pnl) line += ' (+' + fmt(pnl) + ' c' + sym + ', visible only to the agent)';
           if (o.reveal) line += ' <span class="bit">revealed ' + o.reveal + '</span>';
           items.push(line);
