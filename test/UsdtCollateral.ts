@@ -11,7 +11,7 @@ const USDT = 1_000_000n; // 1 USDT in cUSDT units (6 decimals)
 void describe('DarkPerpVault with USDT collateral', async function () {
   const connection = await network.create();
   const { fhevm, viem, networkHelpers } = connection;
-  const [owner, lp, alice] = await viem.getWalletClients();
+  const [owner, lp, alice, keeper] = await viem.getWalletClients();
 
   const as = async (name: string, address: Hex, wallet: any): Promise<any> =>
     viem.getContractAt(name as any, address, { client: { wallet } });
@@ -86,15 +86,22 @@ void describe('DarkPerpVault with USDT collateral', async function () {
     });
     assert.equal(bal, 9_000n * USDT + 995n * USDT + 100n * USDT - 5n * USDT); // 10,090 USDT
 
-    // 95% of the trade fees (10 USDT) join the LP pool at the daily flush
+    // Trade fees (10 USDT) split at the daily flush: 80% LP pool, 15% keeper pot, 5% owner.
+    // The keeper who calls flushFees earns the flat 0.5 USDT bounty from the pot (1.5 USDT -> 1 USDT left).
     await networkHelpers.time.increase(86_400);
-    await vault.write.flushFees();
+    await (await as('DarkPerpVault', vault.address, keeper)).write.flushFees();
     await vault.write.requestNavSnapshot();
     const nav2 = await fhevm.helpers.decryptPublicUint128WithSignatures({
       euint128: await vault.read.pendingNavHandle(),
     });
-    // 100,000 - 100 paid to alice + 9.5
-    assert.equal(nav2.clearValue >> 64n, 99_909_500_000n);
+    // 100,000 - 100 paid to alice + 8
+    assert.equal(nav2.clearValue >> 64n, 99_908_000_000n);
+    const keeperBal = await fhevm.helpers.decryptUint64({
+      euint64: await cusdt.read.confidentialBalanceOf([keeper.account.address]),
+      contractAddress: cusdt.address,
+      userAddress: keeper.account.address,
+    });
+    assert.equal(keeperBal, 500_000n); // 0.5 USDT keeper bounty
     // the 5% owner share (0.5 USDT) goes to the fee recipient as cUSDT
     const ownerBal = await fhevm.helpers.decryptUint64({
       euint64: await cusdt.read.confidentialBalanceOf([owner.account.address]),

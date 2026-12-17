@@ -614,7 +614,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     );
   });
 
-  void it('splits trade fees 95% LP pool (on daily flush) / 5% owner', async function () {
+  void it('splits trade fees 80% LP pool / 15% keeper pot / 5% owner (on daily flush)', async function () {
     const { id } = await open(alice, true, 100_000n, 5); // 500 open fee
     await networkHelpers.time.increase(61);
     await pushPrice(PRICE);
@@ -623,8 +623,9 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await networkHelpers.time.increase(86_400);
     await vault.write.flushFees();
     assert.equal(await tokenBalance(owner), 50n); // 5% of 1,000
-    // 95% (950) was dripped into _pool on flushFees (visible on next epoch NAV)
+    // 80% (800) was dripped into _pool on flushFees (visible on next epoch NAV); 150 sits in the keeper pot, below
+    // the 0.5 USDT bounty, so the flusher got nothing
     const { pool } = await publishNav();
-    assert.equal(pool, 5_000_950n);
+    assert.equal(pool, 5_000_800n);
   });
 });

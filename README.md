@@ -39,6 +39,10 @@ shows the same engine already running on BSC mainnet.
   50% is refunded to the trader and 50% joins the current LP batch's `keeperFee`, paid out in BNB to whoever finalizes
   that epoch's NAV snapshot. Because every order pays the exact same public BNB amount, it reveals nothing, keeps
   permissionless watchers profitable in BNB, and makes empty-order spam cost real BNB.
+- **Keeper pot (USDT).** 15% of every trading fee goes into an encrypted keeper pot (added at the daily fee flush).
+  Each keeper action (a liquidation, a TP/SL close, an hourly NAV snapshot, the daily fee flush) pays its caller a
+  flat 0.5 USDT bounty from the pot, on top of the BNB fee, as long as the pot holds at least 0.5 USDT; otherwise
+  it pays 0. All-or-nothing payouts tell a keeper at most one bit about the pot, never its size.
 - **Side-neutral execution.** Opens and closes use the TWAP for both sides (V3 uses max/min of spot and TWAP,
   which would leak direction). TP/SL are stored as relative moves, so a TP level can't reveal the side either.
 
@@ -56,8 +60,8 @@ shows the same engine already running on BSC mainnet.
 
 - **`ConfidentialUSDT`**: OpenZeppelin `ERC7984ERC20Wrapper` around BSC USDT, with 6 decimals (rate 1e12 for
   18-decimal BEP-20 USDT). Positions are capped at 1e12 units (1M USDT), which keeps all PnL math inside `euint64`.
-- **`DarkPerpVault`**: same economics as AgentPerp V3: 1-5x leverage, 0.10% fee per side (**95% LP real yield dripped
-  on daily `flushFees()`, 5% owner**; there is no token to burn), 0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`,
+- **`DarkPerpVault`**: same economics as AgentPerp V3: 1-5x leverage, 0.10% fee per side (**80% LP real yield dripped
+  on daily `flushFees()`, 15% keeper pot, 5% owner**; there is no token to burn), 0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`,
   5% maintenance margin, 80% max LP utilisation, plus the flat BNB execution fee that self-funds watchers. Two deliberate
   differences: the liquidator gets a flat confidential-token reward (5% of the market's public minimum collateral, plus 100% of the
   position's escrowed BNB execution fee), because a reward of 5% of collateral would tell the liquidator the position's
@@ -126,8 +130,9 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   bound, so they keep running when the market gaps.
 - **Mirror oracle**: the keeper mirrors mainnet prices with `pushAt`, which keeps the mainnet update time, so a stale
   mainnet price stays stale on testnet. One reporter key can still set any price: testnet only.
-- **Fee flushes** are batched (at most one a day), paying 5% to the fee recipient and dripping 95% into the LP
-  pool so neither the fee recipient nor hourly NAV snapshots can read a single trade's fee.
+- **Fee flushes** are batched (at most one a day), paying 5% to the fee recipient, 15% to the keeper pot and
+  dripping 80% into the LP pool, so neither the fee recipient, keepers nor hourly NAV snapshots can read a single
+  trade's fee.
 - **Not audited.** Real funds must not be used until a review is done.
 
 ## Network privacy with Nym (optional)
