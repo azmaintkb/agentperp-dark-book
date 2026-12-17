@@ -85,6 +85,18 @@ export async function contractsFor(conn: NetworkConnection, d: Deployment, walle
 
 export type Contracts = Awaited<ReturnType<typeof contractsFor>>;
 
+/**
+ * Read a handle that a just-confirmed transaction stored. Load-balanced public RPCs can answer from a node that
+ * hasn't seen that block yet and return the zero handle, so retry for up to ~15 s.
+ */
+async function readHandle(read: () => Promise<Hex>): Promise<Hex> {
+  for (let i = 0; ; i++) {
+    const h = await read();
+    if (BigInt(h) !== 0n || i >= 15) return h;
+    await new Promise((res) => setTimeout(res, 1_000));
+  }
+}
+
 async function waitTx(conn: NetworkConnection, hash: Hex) {
   const pc = await conn.viem.getPublicClient();
   const receipt = await pc.waitForTransactionReceipt({ hash });
@@ -319,8 +331,8 @@ export class DarkBookKeeper {
   }
 
   private async decryptCheck(id: bigint, kind: number) {
-    const check = await this.c.vault.read.getPendingCheck([id, kind]);
-    const dec = await publicDecrypt(this.conn, check[2] as Hex);
+    const handle = await readHandle(async () => (await this.c.vault.read.getPendingCheck([id, kind]))[2] as Hex);
+    const dec = await publicDecrypt(this.conn, handle);
     return { result: Boolean(dec.value), proof: dec.proof };
   }
 
@@ -347,7 +359,7 @@ export class DarkBookKeeper {
       await waitTx(this.conn, await this.c.vault.write.requestNavSnapshot());
     }
     const batch = await this.c.vault.read.pendingBatch();
-    const handle = (await this.c.vault.read.pendingNavHandle()) as Hex;
+    const handle = await readHandle(async () => (await this.c.vault.read.pendingNavHandle()) as Hex);
     const dec = await publicDecrypt(this.conn, handle);
     const packed = BigInt(dec.value as bigint);
     try {
