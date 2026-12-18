@@ -26,8 +26,37 @@ export const BSC_USDT: Address = '0x55d398326f99059fF775485246999027B3197955';
 const USDT_DECIMALS = 18;
 export const TWAP_SECONDS = 1800;
 
-/** Oracle market ids 0..2 are the AgentPerp markets; bStocks start at 10. Filled from on-chain pool checks. */
-export const BSTOCK_MARKETS: BStockMarket[] = [];
+/**
+ * Oracle market ids 0..2 are the AgentPerp markets; bStocks start at 10. Pools are named explicitly (never looked
+ * up), because several bStock pools are empty and stuck at stale prices. Checked on BSC mainnet 2026-12-18:
+ * both are PancakeSwap v3 USDT pools at the 0.25% tier with a working 30-minute observe(), about 1.2M (NVDAB) and
+ * 1.6M (TSLAB) of liquidity. Caps are kept near 1% of pool depth. CRCLB, MUB and SNDKB pools are too thin for now
+ * (9k-21k USDT).
+ */
+export const BSTOCK_MARKETS: BStockMarket[] = [
+  {
+    symbol: 'NVDAB',
+    oracleMarketId: 10,
+    token: '0x02Fca66C1D1aFB4E2A7884261eB00F63598a7436',
+    tokenDecimals: 18,
+    pool: '0x8FB4243b553aC29BA088aCf00B9B7dA24bD6690C',
+    kind: 'v3',
+    maxSize: 10_000n,
+    maxOiPerSide: 50_000n,
+    minCollateral: 10n,
+  },
+  {
+    symbol: 'TSLAB',
+    oracleMarketId: 11,
+    token: '0x5b1910eAaD6450E50f816082Aa078C41F10C292f',
+    tokenDecimals: 18,
+    pool: '0xB0f5E5400E8F0F7C242F2b7740C004f020579c41',
+    kind: 'v3',
+    maxSize: 15_000n,
+    maxOiPerSide: 75_000n,
+    minCollateral: 10n,
+  },
+];
 
 const v3Abi = parseAbi([
   'function token0() view returns (address)',
