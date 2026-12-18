@@ -50,8 +50,8 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     /// @dev Liquidator reward = 5% of the market's public minimum collateral (a flat amount per market), so the
     ///      liquidator's decrypted reward can't reveal the position's collateral (review N-4).
     uint64 private constant LIQ_REWARD_BPS = 500;
-    /// @notice Flat cUSDT bounty (0.5 USDT) per keeper action, paid from the keeper pot (15% of trade fees).
-    uint64 private constant KEEPER_BOUNTY = 500_000;
+    /// @notice Flat cUSDT bounty (0.2 USDT) per keeper action, paid from the keeper pot (15% of trade fees).
+    uint64 private constant KEEPER_BOUNTY = 200_000;
     uint64 private constant BORROW_FEE_PPM_PER_DAY = 1_000; // 0.10% of size per day
     uint256 private constant MAX_DEVIATION_BPS = 1_500; // 15% spot vs TWAP
     /// @dev Most spread an order or a keeper-run TP/SL close pays (review N-1, N-3). Opens revert publicly above it.

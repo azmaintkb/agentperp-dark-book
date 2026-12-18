@@ -87,7 +87,7 @@ void describe('DarkPerpVault with USDT collateral', async function () {
     assert.equal(bal, 9_000n * USDT + 995n * USDT + 100n * USDT - 5n * USDT); // 10,090 USDT
 
     // Trade fees (10 USDT) split at the daily flush: 80% LP pool, 15% keeper pot, 5% owner.
-    // The keeper who calls flushFees earns the flat 0.5 USDT bounty from the pot (1.5 USDT -> 1 USDT left).
+    // The keeper who calls flushFees earns the flat 0.2 USDT bounty from the pot (1.5 USDT -> 1.3 USDT left).
     await networkHelpers.time.increase(86_400);
     await (await as('DarkPerpVault', vault.address, keeper)).write.flushFees();
     await vault.write.requestNavSnapshot();
@@ -101,7 +101,7 @@ void describe('DarkPerpVault with USDT collateral', async function () {
       contractAddress: cusdt.address,
       userAddress: keeper.account.address,
     });
-    assert.equal(keeperBal, 500_000n); // 0.5 USDT keeper bounty
+    assert.equal(keeperBal, 200_000n); // 0.2 USDT keeper bounty
     // the 5% owner share (0.5 USDT) goes to the fee recipient as cUSDT
     const ownerBal = await fhevm.helpers.decryptUint64({
       euint64: await cusdt.read.confidentialBalanceOf([owner.account.address]),

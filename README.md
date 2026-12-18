@@ -41,7 +41,7 @@ shows the same engine already running on BSC mainnet.
   permissionless watchers profitable in BNB, and makes empty-order spam cost real BNB.
 - **Keeper pot (USDT).** 15% of every trading fee goes into an encrypted keeper pot (added at the daily fee flush).
   Each keeper action (a liquidation, a TP/SL close, an hourly NAV snapshot, the daily fee flush) pays its caller a
-  flat 0.5 USDT bounty from the pot, on top of the BNB fee, as long as the pot holds at least 0.5 USDT; otherwise
+  flat 0.2 USDT bounty from the pot, on top of the BNB fee, as long as the pot holds at least 0.2 USDT; otherwise
   it pays 0. All-or-nothing payouts tell a keeper at most one bit about the pot, never its size.
 - **Side-neutral execution.** Opens and closes use the TWAP for both sides (V3 uses max/min of spot and TWAP,
   which would leak direction). TP/SL are stored as relative moves, so a TP level can't reveal the side either.
