@@ -18,6 +18,7 @@ import {
   ZAMA_PROTOCOL,
 } from './abi.ts';
 import {
+  createAutoDetectPermit,
   createPermitWithSigner,
   decryptContractHandles,
   encryptOpenOrder,
@@ -766,53 +767,47 @@ function cancelPairing() {
 
 async function startAgentLink(rawQuery: string) {
   const trimmed = rawQuery.trim();
-  if (!trimmed) {
-    toast(
-      appState.lang === 'zh' ? '请输入你的 .ai 名称 (如 aamloki.ai) 或 0x 地址' : 'Enter your .ai handle (e.g. aamloki.ai) or 0x wallet address',
-      true,
-    );
-    return;
-  }
-
   appState.agentAddrDraft = trimmed;
   cancelPairing();
   setBusy(
-    isAddress(trimmed)
+    !trimmed || isAddress(trimmed)
       ? appState.lang === 'zh'
         ? '正在准备 .ai 账户绑定会话…'
         : 'Preparing .ai account link session…'
       : appState.lang === 'zh'
-        ? `正在解析 BSC 主网 ${trimmed}…`
-        : `Resolving ${trimmed} on BSC Mainnet .ai Registry…`,
+        ? `正在解析 ${trimmed}…`
+        : `Resolving ${trimmed} on .ai Registry…`,
   );
 
-  let address: Address;
+  let presetAddress: Address | null = null;
   let resolvedHandle = '';
   let isMainnetAi = false;
 
-  if (isAddress(trimmed)) {
-    address = getAddress(trimmed);
-  } else {
-    try {
-      const r = await fetch(`/api/resolve-agent?q=${encodeURIComponent(trimmed)}`);
-      const j = await r.json();
-      if (!j.ok || !j.address) {
+  if (trimmed) {
+    if (isAddress(trimmed)) {
+      presetAddress = getAddress(trimmed);
+    } else {
+      try {
+        const r = await fetch(`/api/resolve-agent?q=${encodeURIComponent(trimmed)}`);
+        const j = await r.json();
+        if (!j.ok || !j.address) {
+          setBusy('');
+          toast(j.message || `Could not resolve "${trimmed}" on .ai Registry`, true);
+          return;
+        }
+        presetAddress = getAddress(j.address);
+        resolvedHandle = j.handle || '';
+        isMainnetAi = Boolean(j.isMainnetAi);
+      } catch (err: any) {
         setBusy('');
-        toast(j.message || `Could not resolve "${trimmed}" on BSC Mainnet .ai Registry`, true);
+        toast(`Handle lookup failed: ${err?.message || err}`, true);
         return;
       }
-      address = getAddress(j.address);
-      resolvedHandle = j.handle || '';
-      isMainnetAi = Boolean(j.isMainnetAi);
-    } catch (err: any) {
-      setBusy('');
-      toast(`Handle lookup failed: ${err?.message || err}`, true);
-      return;
     }
   }
 
   try {
-    const permit = await createPermitWithSigner(address, async (typedData) => {
+    const { permit, handle: finalHandle, isMainnetAi: finalIsMainnetAi } = await createAutoDetectPermit(async (typedData) => {
       const cleanTypedData = sanitizeJson({
         domain: typedData.domain,
         types: typedData.types,
@@ -822,22 +817,23 @@ async function startAgentLink(rawQuery: string) {
       const res = await fetch('/api/pair/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ address, typedData: cleanTypedData }),
+        body: JSON.stringify({ address: presetAddress, typedData: cleanTypedData }),
       });
       const data = await res.json();
       if (!data.ok) throw new Error(data.message || data.error || 'Pair create failed');
 
-      const who = resolvedHandle ? `${resolvedHandle} (${address})` : address;
+      const who = resolvedHandle && presetAddress ? `${resolvedHandle} (${presetAddress})` : presetAddress || 'your .ai wallet address';
+      const addrSpec = presetAddress ? `"${presetAddress}"` : `"<YOUR_0X_WALLET_ADDRESS>"`;
       const prompt = [
         `Link my .ai agent to AgentPerp Dark Book (BSC Testnet, chainId 97) — 0 gas, read-only, no transactions:`,
         `1. Fetch the EIP-712 payload from: ${data.challengeUrl}`,
         `2. Strictly verify: signer=${who}, primaryType="UserDecryptRequestVerification", domain.chainId=97, verifyingContract=${ZAMA_PROTOCOL.gatewayDecryption}, and contractAddresses=[${CONTRACTS.vault}, ${CONTRACTS.cToken}].`,
-        `3. Sign typedData with eth_signTypedData_v4 (e.g. baw sign-message) and POST {"pairId":"${data.pairId}","address":"${address}","signature":"<0x_SIGNATURE>"} to: ${data.completeUrl}`,
+        `3. Sign typedData with eth_signTypedData_v4 (e.g. baw sign-message) and POST {"pairId":"${data.pairId}","address":${addrSpec},"signature":"<0x_SIGNATURE>"} to: ${data.completeUrl}`,
         `4. Reply: "Account Linked Successfully, Go to your Dashboard"`,
       ].join('\n');
 
       setBusy('');
-      return await new Promise<Hex>((resolve, reject) => {
+      return await new Promise<{ address: Address; signature: Hex; handle?: string; isMainnetAi?: boolean }>((resolve, reject) => {
         const timer = window.setInterval(async () => {
           try {
             const st = await fetch(`/api/pair/status/${data.pairId}`, {
@@ -845,11 +841,16 @@ async function startAgentLink(rawQuery: string) {
               cache: 'no-store',
             });
             const j = await st.json();
-            if (j.ok && j.status === 'completed' && j.signature) {
+            if (j.ok && j.status === 'completed' && j.signature && j.address) {
               clearInterval(timer);
               appState.pairing = null;
               renderAgentHubs();
-              resolve(j.signature as Hex);
+              resolve({
+                address: getAddress(j.address),
+                signature: j.signature as Hex,
+                handle: j.handle || resolvedHandle,
+                isMainnetAi: Boolean(j.isMainnetAi || isMainnetAi),
+              });
             }
           } catch {
             // keep polling
@@ -859,11 +860,17 @@ async function startAgentLink(rawQuery: string) {
         appState.pairing = {
           pairId: data.pairId,
           pollSecret: data.pollSecret,
-          address,
-          handle: resolvedHandle,
+          address: (presetAddress || '0x0000000000000000000000000000000000000000') as Address,
+          handle: resolvedHandle || (appState.lang === 'zh' ? '你的 .ai 代理' : 'your .ai agent'),
           isMainnetAi,
           prompt,
-          resolveSig: resolve,
+          resolveSig: (sig) =>
+            resolve({
+              address: (presetAddress || '0x0000000000000000000000000000000000000000') as Address,
+              signature: sig,
+              handle: resolvedHandle,
+              isMainnetAi,
+            }),
           rejectSig: reject,
           timer,
         };
@@ -871,17 +878,19 @@ async function startAgentLink(rawQuery: string) {
       });
     });
 
+    const linkedHandle = finalHandle || resolvedHandle;
+    const linkedIsMainnetAi = Boolean(finalIsMainnetAi || isMainnetAi);
     appState.permit = permit;
     appState.permitSource = 'agent';
-    appState.permitHandle = resolvedHandle;
-    appState.permitIsMainnetAi = isMainnetAi;
+    appState.permitHandle = linkedHandle;
+    appState.permitIsMainnetAi = linkedIsMainnetAi;
     appState.decryptedPositions.clear();
     appState.decryptedCUsdt = null;
-    await persistLinkedSession(permit, 'agent', resolvedHandle, isMainnetAi);
+    await persistLinkedSession(permit, 'agent', linkedHandle, linkedIsMainnetAi);
     toast(
       appState.lang === 'zh'
-        ? `✓ 账户绑定成功 (${resolvedHandle || shortHex(address)})`
-        : `✓ Account Linked Successfully (${resolvedHandle || shortHex(address)})`,
+        ? `✓ 账户绑定成功 (${linkedHandle || shortHex(permit.address)})`
+        : `✓ Account Linked Successfully (${linkedHandle || shortHex(permit.address)})`,
     );
     await syncPrivateData();
   } catch (err: any) {
@@ -1454,7 +1463,7 @@ function unlinkedHubMarkup(prefix: string): string {
       <span class="dim" style="font-size:11px">${zh ? '一次 0-Gas 绑定 · 自动展示你的持仓、盈亏、cUSDT 与 LP（仅你可见）' : '1-time 0-gas link · Auto-shows your positions, PnL, cUSDT & LP (only visible to you)'}</span>
     </div>
     <div class="agent-hub-form">
-      <input class="agent-in" type="text" data-agent-addr="${prefix}" value="${esc(appState.agentAddrDraft)}" placeholder="${zh ? '输入 aamloki.ai 或 0x… 代理地址' : 'Enter yourname.ai or 0x… agent address'}" />
+      <input class="agent-in" type="text" data-agent-addr="${prefix}" value="${esc(appState.agentAddrDraft)}" placeholder="${zh ? '输入 yourname.ai 或 0x…（可选 — 自动识别）' : 'yourname.ai or 0x… (optional — auto-detect)'}" />
       <button class="btn sm" type="button" data-act="agent-link" data-addr-src="${prefix}">${zh ? '绑定 .ai 代理' : 'Link .ai Agent'}</button>
       <button class="btn sm sec" type="button" data-act="wallet-link">${zh ? '评委钱包绑定' : 'Judge Wallet'}</button>
     </div>

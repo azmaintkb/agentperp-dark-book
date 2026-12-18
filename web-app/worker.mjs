@@ -187,13 +187,34 @@ async function readMainnetAiHandle(addr) {
   return { isMainnetAi: false, handle: '' };
 }
 
+async function readTestnetHandle(addr) {
+  for (const rpc of TESTNET_RPCS) {
+    try {
+      const tc = createPublicClient({ transport: http(rpc, { timeout: 5_000 }) });
+      const h = await tc
+        .readContract({
+          address: ADDR.registry,
+          abi: REGISTRY_ABI,
+          functionName: 'handleOf',
+          args: [addr],
+        })
+        .catch(() => '');
+      return String(h || '');
+    } catch {
+      // try next RPC
+    }
+  }
+  return '';
+}
+
 async function resolveAgentQuery(raw) {
   const q = String(raw || '').trim();
   if (!q) return { ok: false, error: 'EMPTY_QUERY' };
   if (isAddress(q)) {
     const address = getAddress(q);
     const ai = await readMainnetAiHandle(address);
-    return { ok: true, address, handle: ai.handle, isMainnetAi: ai.isMainnetAi };
+    const handle = ai.handle || (await readTestnetHandle(address));
+    return { ok: true, address, handle, isMainnetAi: ai.isMainnetAi };
   }
   const clean = q.toLowerCase().replace(/^@/, '');
   const candidates = clean.endsWith('.ai') ? [clean, clean.slice(0, -3)] : [clean, `${clean}.ai`];
@@ -220,12 +241,35 @@ async function resolveAgentQuery(raw) {
           };
         }
       }
-      return { ok: false, error: 'HANDLE_NOT_FOUND', message: `No BSC Mainnet .ai agent found for "${q}".` };
+      break;
     } catch {
       // try next rpc
     }
   }
-  return { ok: false, error: 'RPC_ERROR' };
+  // Fallback: check BSC Testnet TestAgentRegistry handles (e.g. dark-deployer, vortex-btc)
+  for (const rpc of TESTNET_RPCS) {
+    try {
+      const tc = createPublicClient({ transport: http(rpc, { timeout: 6_000 }) });
+      for (const name of candidates) {
+        const owner = await tc
+          .readContract({
+            address: ADDR.registry,
+            abi: REGISTRY_ABI,
+            functionName: 'ownerOfHandle',
+            args: [name],
+          })
+          .catch(() => '0x0000000000000000000000000000000000000000');
+        if (owner && owner !== '0x0000000000000000000000000000000000000000') {
+          const address = getAddress(owner);
+          return { ok: true, address, handle: name, isMainnetAi: false };
+        }
+      }
+      break;
+    } catch {
+      // try next rpc
+    }
+  }
+  return { ok: false, error: 'HANDLE_NOT_FOUND', message: `No .ai or testnet agent found for "${q}".` };
 }
 
 async function fetchRecentEvents(pc, latestBlock, nowSec) {
@@ -660,10 +704,10 @@ export default {
         if (rawText.length > 8192) return jsonRes({ error: 'PAYLOAD_TOO_LARGE' }, 413, {}, pCors);
         const body = JSON.parse(rawText);
         const rawAddr = String(body?.address || '').trim();
-        if (!isAddress(rawAddr)) {
-          return jsonRes({ error: 'INVALID_ADDRESS', message: 'Provide a valid 0x wallet address.' }, 400, {}, pCors);
+        if (rawAddr && !isAddress(rawAddr)) {
+          return jsonRes({ error: 'INVALID_ADDRESS', message: 'Provide a valid 0x wallet address or leave blank to auto-detect.' }, 400, {}, pCors);
         }
-        const address = getAddress(rawAddr);
+        const address = rawAddr ? getAddress(rawAddr) : null;
         const typedData = body?.typedData;
         const valErr = validateZamaPermitTypedData(typedData);
         if (valErr) {
@@ -672,7 +716,7 @@ export default {
         const pairId = 'db_' + randomHex(16);
         const pollSecret = 'ps_' + randomHex(20);
         const expiresAt = Math.floor(Date.now() / 1000) + PAIR_TTL_SEC;
-        const record = { pairId, pollSecret, address, typedData, status: 'pending', signature: null, expiresAt };
+        const record = { pairId, pollSecret, address, handle: '', isMainnetAi: false, typedData, status: 'pending', signature: null, expiresAt };
         await env.PAIR_KV.put(`pair:${pairId}`, JSON.stringify(record), { expirationTtl: PAIR_TTL_SEC });
         const linkOrigin = ALLOWED_PAIR_ORIGINS.has(url.origin) ? url.origin : CANONICAL_ORIGIN;
         return jsonRes(
@@ -742,10 +786,11 @@ export default {
         if (rec.status !== 'pending') {
           return jsonRes({ error: 'ALREADY_COMPLETED', message: 'Pairing session already completed.' }, 409, {}, pCors);
         }
-        if (getAddress(rawAddr) !== getAddress(rec.address)) {
+        const signerAddr = getAddress(rawAddr);
+        if (rec.address && signerAddr !== getAddress(rec.address)) {
           return jsonRes({ error: 'ADDRESS_MISMATCH', message: 'Signer address does not match challenge.' }, 400, {}, pCors);
         }
-        // Cryptographically verify EIP-712 signature matches rec.address over rec.typedData
+        // Cryptographically verify EIP-712 signature matches signerAddr over rec.typedData
         const td = rec.typedData;
         const domain = { ...td.domain, chainId: Number(td.domain.chainId) };
         const message = {
@@ -756,7 +801,7 @@ export default {
         let valid = false;
         try {
           valid = await verifyTypedData({
-            address: getAddress(rec.address),
+            address: signerAddr,
             domain,
             types: td.types,
             primaryType: td.primaryType,
@@ -769,6 +814,11 @@ export default {
         if (!valid) {
           return jsonRes({ error: 'INVALID_SIGNATURE', message: 'EIP-712 signature verification failed.' }, 401, {}, pCors);
         }
+        const ai = await readMainnetAiHandle(signerAddr);
+        const handle = ai.handle || (await readTestnetHandle(signerAddr));
+        rec.address = signerAddr;
+        rec.handle = handle;
+        rec.isMainnetAi = ai.isMainnetAi;
         rec.status = 'completed';
         rec.signature = sig;
         await env.PAIR_KV.put(`pair:${pairId}`, JSON.stringify(rec), { expirationTtl: 180 });
@@ -777,6 +827,8 @@ export default {
             ok: true,
             pairId,
             address: rec.address,
+            handle: rec.handle,
+            isMainnetAi: rec.isMainnetAi,
             message: 'Account Linked Successfully, Go to your Dashboard.',
           },
           200,
@@ -808,6 +860,8 @@ export default {
           ok: true,
           status: rec.status,
           address: rec.address,
+          handle: rec.handle || '',
+          isMainnetAi: Boolean(rec.isMainnetAi),
           signature: rec.status === 'completed' ? rec.signature : null,
         },
         200,

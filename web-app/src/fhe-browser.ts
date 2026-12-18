@@ -134,6 +134,74 @@ export async function createPermitWithSigner(
 }
 
 /**
+ * Create a real Zama signed decryption permit WITHOUT requiring the signer's address upfront
+ * (auto-detect mode for .ai Agent-Link: generates TransportKeyPair + unsigned EIP-712 payload,
+ * awaits the agent's { address, signature } from /api/pair/status, then parses the signed V1 permit).
+ */
+export async function createAutoDetectPermit(
+  awaitAgentSignature: (eip712: {
+    domain: Record<string, unknown>;
+    types: Record<string, unknown>;
+    primaryType: string;
+    message: Record<string, unknown>;
+  }) => Promise<{ address: Address; signature: Hex; handle?: string; isMainnetAi?: boolean }>,
+): Promise<{ permit: ActivePermit; handle: string; isMainnetAi: boolean }> {
+  const client = await getFheClient();
+  const transportKeyPair = await client.generateTransportKeyPair();
+  const startTimestamp = Math.floor(Date.now() / 1000) - 60;
+  const durationDays = 30;
+  const durationSeconds = durationDays * 86_400;
+
+  let capturedEip712: any = null;
+  const SENTINEL = '__CAPTURED_EIP712__';
+  try {
+    await client.signLegacyDecryptionPermit({
+      contractAddresses: [CONTRACTS.vault, CONTRACTS.cToken],
+      startTimestamp,
+      durationSeconds,
+      signerAddress: '0x0000000000000000000000000000000000000001' as Address,
+      signer: {
+        signTypedData: async (params: any) => {
+          capturedEip712 = {
+            domain: params.domain,
+            types: params.types,
+            primaryType: params.primaryType,
+            message: params.message,
+          };
+          throw new Error(SENTINEL);
+        },
+      },
+      transportKeyPair,
+    });
+  } catch (err: any) {
+    if (err?.message !== SENTINEL || !capturedEip712) throw err;
+  }
+
+  const completed = await awaitAgentSignature(capturedEip712);
+  const signerAddress = getAddress(completed.address);
+  const signedPermit = await client.parseSignedDecryptionPermit({
+    serializedPermit: {
+      version: 1,
+      eip712: capturedEip712,
+      signature: completed.signature,
+      signerAddress,
+    },
+    transportKeyPair,
+  });
+
+  return {
+    permit: {
+      address: signerAddress,
+      transportKeyPair,
+      signedPermit,
+      expiresAt: startTimestamp + durationSeconds,
+    },
+    handle: completed.handle || '',
+    isMainnetAi: Boolean(completed.isMainnetAi),
+  };
+}
+
+/**
  * Decrypt a batch of handles for a single contract using an already-signed Zama permit.
  * Returns null if the user has no ACL permission on one or more handles.
  */
