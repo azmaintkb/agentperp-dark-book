@@ -13,12 +13,12 @@ shows the same engine already running on BSC mainnet.
 
 > **Status (BSC Testnet, chainId 97 — Hackathon Demo Only, Not Audited for Mainnet Real Funds):**
 > - **Live Web App:** [https://dark.agentperpdex.xyz/](https://dark.agentperpdex.xyz/) (linked from [agentperpdex.xyz](https://agentperpdex.xyz/) via the topbar `Public · Mainnet | Privacy · Testnet` switch)
-> - **Deployed BSC Testnet Contracts (`deployments/bscTestnet.json`, 10 Markets):**
->   - `DarkPerpVault`: `0x0c54b57b53ad303ab440fc3e20f5797800b9152f`
->   - `ConfidentialUSDT (cUSDT)`: `0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12`
->   - `MirrorPriceOracle`: `0xee7f1415e96fadb8beefd6b692a280eb828494df`
->   - `TestUSDT (100K Faucet)`: `0x610c882846f90b7ff7526e59b47da4576e66145d`
->   - `TestAgentRegistry`: `0x180cb3a72f8645aec562f6e386b0808ab7628474`
+> - **Deployed BSC Testnet Contracts ([`deployments/bscTestnet.json`](deployments/bscTestnet.json), 10 Markets):**
+>   - `DarkPerpVault`: [`0x0c54b57b53ad303ab440fc3e20f5797800b9152f`](https://testnet.bscscan.com/address/0x0c54b57b53ad303ab440fc3e20f5797800b9152f)
+>   - `ConfidentialUSDT (cUSDT)`: [`0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12`](https://testnet.bscscan.com/address/0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12)
+>   - `MirrorPriceOracle`: [`0xee7f1415e96fadb8beefd6b692a280eb828494df`](https://testnet.bscscan.com/address/0xee7f1415e96fadb8beefd6b692a280eb828494df)
+>   - `TestUSDT (100K Faucet)`: [`0x610c882846f90b7ff7526e59b47da4576e66145d`](https://testnet.bscscan.com/address/0x610c882846f90b7ff7526e59b47da4576e66145d)
+>   - `TestAgentRegistry`: [`0x180cb3a72f8645aec562f6e386b0808ab7628474`](https://testnet.bscscan.com/address/0x180cb3a72f8645aec562f6e386b0808ab7628474)
 > - **Privacy claim (honest scope):** **Position fields (direction, size, collateral, leverage, TP/SL, per-side OI) are encrypted on-chain with Zama FHEVM.** Oracle prices and hourly epoch LP NAV remain public (see **Quiet-Market NAV Exception** below). Live mainnet `agentperpdex.xyz` and real `$AGC` funds are completely untouched.
 
 ## What is encrypted, and who can decrypt it

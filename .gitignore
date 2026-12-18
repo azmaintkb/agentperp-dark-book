@@ -16,7 +16,8 @@ build
 cache
 coverage
 coverage.json
-deployments
+deployments/*
+!deployments/bscTestnet.json
 dist
 fhevmTemp
 ignition/deployments/chain-31337
