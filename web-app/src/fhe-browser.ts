@@ -152,19 +152,37 @@ export async function createAutoDetectPermit(
   const durationDays = 30;
   const durationSeconds = durationDays * 86_400;
 
-  const eip712 = await client.createUnsignedLegacyDecryptionPermitEip712({
-    contractAddresses: [CONTRACTS.vault, CONTRACTS.cToken],
-    startTimestamp,
-    durationSeconds,
-    transportKeyPair,
-  });
+  let capturedEip712: any = null;
+  const SENTINEL = '__CAPTURED_EIP712__';
+  try {
+    await client.signLegacyDecryptionPermit({
+      contractAddresses: [CONTRACTS.vault, CONTRACTS.cToken],
+      startTimestamp,
+      durationSeconds,
+      signerAddress: '0x0000000000000000000000000000000000000001' as Address,
+      signer: {
+        signTypedData: async (params: any) => {
+          capturedEip712 = {
+            domain: params.domain,
+            types: params.types,
+            primaryType: params.primaryType,
+            message: params.message,
+          };
+          throw new Error(SENTINEL);
+        },
+      },
+      transportKeyPair,
+    });
+  } catch (err: any) {
+    if (err?.message !== SENTINEL || !capturedEip712) throw err;
+  }
 
-  const completed = await awaitAgentSignature(eip712);
+  const completed = await awaitAgentSignature(capturedEip712);
   const signerAddress = getAddress(completed.address);
   const signedPermit = await client.parseSignedDecryptionPermit({
     serializedPermit: {
       version: 1,
-      eip712,
+      eip712: capturedEip712,
       signature: completed.signature,
       signerAddress,
     },
