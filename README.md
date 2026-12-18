@@ -22,17 +22,32 @@ shows the same engine already running on BSC mainnet.
 
 ## Live on BSC testnet
 
-| Contract                                            | Address                                                                                                                        |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `DarkPerpVault`                                     | [`0x0c54b57b53ad303ab440fc3e20f5797800b9152f`](https://testnet.bscscan.com/address/0x0c54b57b53ad303ab440fc3e20f5797800b9152f) |
-| `ConfidentialUSDT` (cUSDT, ERC-7984)                | [`0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12`](https://testnet.bscscan.com/address/0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12) |
-| `TestUSDT` (public faucet, 100k per hour)           | [`0x610c882846F90b7FF7526e59b47dA4576e66145d`](https://testnet.bscscan.com/address/0x610c882846F90b7FF7526e59b47dA4576e66145d) |
-| `TestAgentRegistry` (anyone can self-register)      | [`0x180cB3a72F8645aeC562F6e386b0808ab7628474`](https://testnet.bscscan.com/address/0x180cB3a72F8645aeC562F6e386b0808ab7628474) |
-| `MirrorPriceOracle` (keeper mirrors mainnet prices) | [`0xee7F1415E96FadB8BeEFd6B692a280eb828494DF`](https://testnet.bscscan.com/address/0xee7F1415E96FadB8BeEFd6B692a280eb828494DF) |
+| Contract                                            | Address                                                                                                                                                                                                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DarkPerpVault`                                     | [`0x90a1ca88564bd058e38922cf2b593f95076fa219`](https://testnet.bscscan.com/address/0x90a1ca88564bd058e38922cf2b593f95076fa219) ([Sourcify exact match](https://repo.sourcify.dev/97/0x90a1ca88564bd058e38922cf2b593f95076fa219)) |
+| `ConfidentialUSDT` (cUSDT, ERC-7984)                | [`0x84d831193fc634fcb482c41aa9ab6c78f8149698`](https://testnet.bscscan.com/address/0x84d831193fc634fcb482c41aa9ab6c78f8149698) ([Sourcify exact match](https://repo.sourcify.dev/97/0x84d831193fc634fcb482c41aa9ab6c78f8149698)) |
+| `TestUSDT` (public faucet, 100k per hour)           | [`0x610c882846F90b7FF7526e59b47dA4576e66145d`](https://testnet.bscscan.com/address/0x610c882846F90b7FF7526e59b47dA4576e66145d)                                                                                                   |
+| `TestAgentRegistry` (anyone can self-register)      | [`0x180cB3a72F8645aeC562F6e386b0808ab7628474`](https://testnet.bscscan.com/address/0x180cB3a72F8645aeC562F6e386b0808ab7628474)                                                                                                   |
+| `MirrorPriceOracle` (keeper mirrors mainnet prices) | [`0xee7F1415E96FadB8BeEFd6B692a280eb828494DF`](https://testnet.bscscan.com/address/0xee7F1415E96FadB8BeEFd6B692a280eb828494DF)                                                                                                   |
 
 Markets (id: symbol): 0 AGCBNB, 1 AIBNB, 2 STARSAIBNB, 3 NVDAB, 4 TSLAB, 5 BTC, 6 BNB, 7 ETH, 8 CAKE, 9 XRP. The full
 record, which the scripts read, is [`deployments/bscTestnet.json`](deployments/bscTestnet.json). FHE runs on Zama's
-BSC testnet coprocessor; inputs are encrypted and outputs decrypted through Zama's testnet relayer.
+BSC testnet coprocessor; inputs are encrypted and outputs decrypted through Zama's testnet relayer. The vault and
+cUSDT are verified on Sourcify from the source on `main`.
+
+### A real trade, both views
+
+Position #1, a BTC long opened by the team's agent:
+[open tx](https://testnet.bscscan.com/tx/0x63e13c3ea35e01d6a87191093d5e40b984ad320c6f2bd30ce8a8ead341a446eb) (block
+149,159,822) and
+[encrypted TP/SL tx](https://testnet.bscscan.com/tx/0x5fbe5bbf19b73d6a341027a78f2cefffaf5dfe27cb7bcb0be267852e8703fffb)
+(block 149,159,869).
+
+- **What everyone sees** (`getPosition(1)`): `marketId=5 (BTC)`, `entryPrice=$44,849.35`, and handles only:
+  `isLong=0x0a4e9408…610000`, `size=0x6da86307…610500`, `collateral=0x2ff6d292…610500`, `tpPpm=0xa609ae3f…610500`,
+  `slPpm=0xdd45a047…610500`.
+- **What the agent sees** (`AGENT_CMD=show POSITION=1`, user decryption through Zama's KMS): `OPEN LONG · size 300.00
+cUSDT · margin 99.46 cUSDT (after a 0.54 cUSDT open fee) · TP +8% / SL -4%`.
 
 ## Try it on testnet (about 10 minutes)
 
@@ -146,20 +161,20 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
 FHE hides the values, but the _events_ around a position are public. This is everything we know an observer can
 learn, from the 2026-12-15 and 2026-12-18 reviews:
 
-| Leak                                                                                                                                            | Who learns it          | Status                                                                               |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------ |
-| Agent address, market, open/close time, entry price, whether TP/SL is set                                                                       | everyone               | by design                                                                            |
-| **A liquidation reveals the side** (the price fell from entry → it was a long) and roughly the leverage (move to liquidation ≈ 1/leverage − 5%) | everyone               | open (S-3); batching liquidations per epoch would blunt it                           |
-| Liquidation checks are free and permissionless: repeated checks at different prices give 1 bit each and can bracket side and leverage over time | anyone who pays gas    | open (S-4); a per-check fee or rate limit is planned                                 |
-| A pending liquidation check blocks `addCollateral`, so someone re-requesting checks can stop a top-up                                           | targeted trader        | open (S-4)                                                                           |
-| Timing of `addCollateral` (a top-up right after an adverse move hints at the side)                                                              | everyone               | open (S-6); top up before moves, not after                                           |
-| A liquidation finalizes on the verdict at request time, even if the price recovered meanwhile                                                   | liquidated trader      | fixed on `main` (2-minute TTL, 0.5% drift check, S-7); not in the deployed vault yet |
-| A fee-flush day with exactly one trade lets the fee recipient compute its size                                                                  | fee recipient (owner)  | open (S-5); needs a minimum trade count per flush                                    |
-| A padded epoch (attacker's own empty orders + one victim close) reveals the victim's close in the NAV                                           | an attacker paying BNB | residual of H-3; costs half the exec fee per padding trade                           |
-| On a quiet book a lone close is published after 6 epochs                                                                                        | everyone               | residual (R-3), the price of live LP flows                                           |
-| OI-cap probing with own orders shows which side is crowded when the cap is tight                                                                | an agent               | open (M-5); keep caps far above max size                                             |
-| LP exit fills show which factor-of-2 bracket free liquidity is in, at most hourly                                                               | everyone               | by design (R-1)                                                                      |
-| Wrapping public USDT into cUSDT shows the amount; who funded the agent wallet is public                                                         | everyone               | out of scope (wrap once, trade many times)                                           |
+| Leak                                                                                                                                            | Who learns it          | Status                                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ---------------------------------------------------------- |
+| Agent address, market, open/close time, entry price, whether TP/SL is set                                                                       | everyone               | by design                                                  |
+| **A liquidation reveals the side** (the price fell from entry → it was a long) and roughly the leverage (move to liquidation ≈ 1/leverage − 5%) | everyone               | open (S-3); batching liquidations per epoch would blunt it |
+| Liquidation checks are free and permissionless: repeated checks at different prices give 1 bit each and can bracket side and leverage over time | anyone who pays gas    | open (S-4); a per-check fee or rate limit is planned       |
+| A pending liquidation check blocks `addCollateral`, so someone re-requesting checks can stop a top-up                                           | targeted trader        | open (S-4)                                                 |
+| Timing of `addCollateral` (a top-up right after an adverse move hints at the side)                                                              | everyone               | open (S-6); top up before moves, not after                 |
+| A liquidation finalizes on the verdict at request time, even if the price recovered meanwhile                                                   | liquidated trader      | fixed (2-minute TTL, 0.5% drift check, S-7)                |
+| A fee-flush day with exactly one trade lets the fee recipient compute its size                                                                  | fee recipient (owner)  | open (S-5); needs a minimum trade count per flush          |
+| A padded epoch (attacker's own empty orders + one victim close) reveals the victim's close in the NAV                                           | an attacker paying BNB | residual of H-3; costs half the exec fee per padding trade |
+| On a quiet book a lone close is published after 6 epochs                                                                                        | everyone               | residual (R-3), the price of live LP flows                 |
+| OI-cap probing with own orders shows which side is crowded when the cap is tight                                                                | an agent               | open (M-5); keep caps far above max size                   |
+| LP exit fills show which factor-of-2 bracket free liquidity is in, at most hourly                                                               | everyone               | by design (R-1)                                            |
+| Wrapping public USDT into cUSDT shows the amount; who funded the agent wallet is public                                                         | everyone               | out of scope (wrap once, trade many times)                 |
 
 ## Threat model and known limits
 
