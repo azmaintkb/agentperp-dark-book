@@ -3,22 +3,22 @@
   "version": "0.0.0",
   "description": "AgentPerp Dark Book: confidential agent perps on BNB Chain with Zama FHE",
   "private": true,
-  "license": "BSD-3-Clause-Clear",
+  "license": "MIT",
   "type": "module",
-  "homepage": "https://github.com/zama-ai/fhevm-hardhat-template",
+  "homepage": "https://github.com/azmaintkb/agentperp-dark-book#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zama-ai/fhevm-hardhat-template.git"
+    "url": "git+https://github.com/azmaintkb/agentperp-dark-book.git"
   },
   "keywords": [
     "fhevm",
     "zama",
-    "eth",
-    "ethereum",
-    "dapps",
-    "wallet",
-    "web3",
-    "typescript",
+    "fhe",
+    "bnb-chain",
+    "perpetuals",
+    "confidential-defi",
+    "erc7984",
+    "ai-agents",
     "hardhat"
   ],
   "engines": {
