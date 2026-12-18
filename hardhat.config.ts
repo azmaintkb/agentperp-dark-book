@@ -12,12 +12,12 @@ export default defineConfig({
         version: '0.8.27',
         // Optional local compiler binary (e.g. when the solc download host is blocked).
         ...(process.env.SOLC_PATH ? { path: process.env.SOLC_PATH } : {}),
-        settings: { optimizer: { enabled: true, runs: 50 }, viaIR: true, evmVersion: 'cancun' },
+        settings: { optimizer: { enabled: true, runs: 1 }, viaIR: true, evmVersion: 'cancun' },
       },
       production: {
         version: '0.8.27',
         ...(process.env.SOLC_PATH ? { path: process.env.SOLC_PATH } : {}),
-        settings: { optimizer: { enabled: true, runs: 50 }, viaIR: true, evmVersion: 'cancun' },
+        settings: { optimizer: { enabled: true, runs: 1 }, viaIR: true, evmVersion: 'cancun' },
       },
     },
   },

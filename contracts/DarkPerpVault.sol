@@ -60,7 +60,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint256 public constant MIN_LP_DEPOSIT_UNITS = 1_000;
     uint256 private constant MAX_PRICE_AGE = 30 minutes;
     uint256 public constant MIN_HOLD_SECONDS = 60;
-    uint256 private constant CHECK_TTL = 10 minutes; // a decrypted check must be finalized within this window
+    uint256 private constant CHECK_TTL = 10 minutes; // a decrypted TP/SL check must be finalized within this window
+    uint256 private constant LIQ_CHECK_TTL = 2 minutes; // tighter proof window for liquidations
+    uint64 private constant LIQ_PRICE_DRIFT_PPM = 5_000; // 0.5% symmetric TWAP move invalidates a liquidation proof
     uint256 public constant NAV_REQUEST_TTL = 10 minutes; // a pending NAV request can't be replaced before this
     uint256 private constant FEE_FLUSH_INTERVAL = 1 days; // fee flushes batch many trades (no per-trade fee read-out)
     /// @dev NAV is published at most once per fixed epoch, so nobody can bracket a single trade with snapshots.
@@ -140,6 +142,13 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         uint256 burnedShares;
     }
 
+    struct ClaimProgress {
+        uint256 depositUnits;
+        uint256 withdrawShares;
+        uint256 mintedShares;
+        uint256 burnedShares;
+    }
+
     struct PnlParts {
         euint64 gain;
         euint64 loss;
@@ -183,6 +192,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     uint256 public currentBatch = 1; // batch that takes new LP requests
     uint256 public pendingBatch; // batch whose NAV snapshot is being decrypted
     mapping(uint256 => LpBatch) private _lpBatches;
+    mapping(uint256 => ClaimProgress) private _claimProgress;
     mapping(uint256 => mapping(address => uint256)) public depositRequestOf; // batch => lp => collateral units
     mapping(uint256 => mapping(address => uint256)) public withdrawRequestOf; // batch => lp => shares
 
@@ -253,8 +263,12 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     error TransferFailed();
 
     modifier onlyAgent() {
-        if (registry.balanceOf(msg.sender) == 0) revert NotAgent();
+        _checkAgent();
         _;
+    }
+
+    function _checkAgent() internal view {
+        if (registry.balanceOf(msg.sender) == 0) revert NotAgent();
     }
 
     constructor(
@@ -499,6 +513,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         Position storage p = _openPosition(positionId);
         PendingCheck memory c = _consumeCheck(positionId, p, CheckKind.Liquidation, liquidatable, decryptionProof);
         if (!liquidatable) return;
+        // Reject stale liquidation proofs if the TWAP moved away from the checked price (symmetric so side stays hidden).
+        (, uint64 driftPpm) = _move(c.price, _twapPrice(_markets[p.marketId].oracleMarketId));
+        if (driftPpm > LIQ_PRICE_DRIFT_PPM) revert CheckExpired();
 
         euint64 closeFee = FHE.min(FHE.div(FHE.mul(p.size, TRADE_FEE_BPS), BPS), p.collateral);
         euint64 remaining = FHE.sub(p.collateral, closeFee);
@@ -618,20 +635,33 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         uint256 w = withdrawRequestOf[batchId][lp];
         if (d == 0 && w == 0) revert NothingToClaim();
 
+        ClaimProgress storage cp = _claimProgress[batchId];
         uint256 sharesIn;
         if (d != 0) {
             delete depositRequestOf[batchId][lp];
-            sharesIn = (d * b.mintedShares) / b.depositUnits;
+            unchecked {
+                uint256 remD = uint256(b.depositUnits) - cp.depositUnits;
+                uint256 remM = b.mintedShares - cp.mintedShares;
+                sharesIn = (d * remM) / remD;
+                cp.depositUnits += d;
+                cp.mintedShares += sharesIn;
+            }
         }
         uint256 returned;
         uint64 paid;
         if (w != 0) {
             delete withdrawRequestOf[batchId][lp];
-            // Burned shares round up and payouts round down, so claims can never exceed what the batch settled.
-            uint256 burned = _ceilDiv(w * b.burnedShares, b.withdrawShares);
-            if (burned > w) burned = w;
-            returned = w - burned;
-            paid = uint64((w * b.paidUnits) / b.withdrawShares);
+            // Reconcile burned shares against remaining batch totals so sum(lpShares) == totalLpShares exactly.
+            unchecked {
+                uint256 remW = uint256(b.withdrawShares) - cp.withdrawShares;
+                uint256 remB = b.burnedShares - cp.burnedShares;
+                uint256 burned = _ceilDiv(w * remB, remW);
+                if (burned > w) burned = w;
+                cp.withdrawShares += w;
+                cp.burnedShares += burned;
+                returned = w - burned;
+                paid = uint64((w * b.paidUnits) / b.withdrawShares);
+            }
         }
         lpShares[lp] += sharesIn + returned;
         if (paid != 0) _pay(lp, FHE.asEuint64(paid));
@@ -687,9 +717,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     function finalizeNavSnapshot(uint128 packedClear, bytes calldata decryptionProof) external nonReentrant {
         if (!navPending) revert NoPendingNav();
         if (block.timestamp > navRequestedAt + NAV_REQUEST_TTL) revert NavRequestExpired();
-        bytes32[] memory handles = new bytes32[](1);
-        handles[0] = euint128.unwrap(_pendingNav);
-        FHE.checkSignatures(handles, abi.encode(packedClear), decryptionProof);
+        _verifySig(euint128.unwrap(_pendingNav), abi.encode(packedClear), decryptionProof);
         navPending = false;
 
         uint256 batchId = pendingBatch;
@@ -918,22 +946,28 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         if (c.nonce != p.nonce || (kind == CheckKind.Trigger && c.triggerNonce != p.triggerNonce)) {
             revert CheckInvalidated();
         }
-        if (block.timestamp > uint256(c.requestedAt) + CHECK_TTL) revert CheckExpired();
+        uint256 ttl = kind == CheckKind.Liquidation ? LIQ_CHECK_TTL : CHECK_TTL;
+        if (block.timestamp > uint256(c.requestedAt) + ttl) revert CheckExpired();
         delete _checks[positionId][kind];
 
-        bytes32[] memory handles = new bytes32[](1);
-        handles[0] = ebool.unwrap(c.result);
-        FHE.checkSignatures(handles, abi.encode(clearResult), decryptionProof);
+        _verifySig(ebool.unwrap(c.result), abi.encode(clearResult), decryptionProof);
         emit CheckFinalized(positionId, kind, clearResult);
     }
 
+    function _verifySig(bytes32 handle, bytes memory clear, bytes calldata proof) internal {
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = handle;
+        FHE.checkSignatures(handles, clear, proof);
+    }
+
     function _isValidCheck(PendingCheck storage c, Position storage p) internal view returns (bool) {
+        uint256 ttl = c.kind == CheckKind.Liquidation ? LIQ_CHECK_TTL : CHECK_TTL;
         return
             c.kind != CheckKind.None &&
             p.isOpen &&
             c.nonce == p.nonce &&
             (c.kind != CheckKind.Trigger || c.triggerNonce == p.triggerNonce) &&
-            block.timestamp <= uint256(c.requestedAt) + CHECK_TTL;
+            block.timestamp <= uint256(c.requestedAt) + ttl;
     }
 
     /// @dev Trade fee split: 80% LP pool, 15% keeper pot, 5% owner. All of it is batched in flushFees, so neither

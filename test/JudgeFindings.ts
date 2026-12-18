@@ -6,6 +6,7 @@ import { network } from 'hardhat';
 import { parseUnits, type Hex } from 'viem';
 
 const PRICE = 10n ** 22n;
+const LIQ = 1;
 const TRIGGER = 2;
 const pct = (bps: bigint) => (PRICE * (10_000n + bps)) / 10_000n;
 const unitsToWei = (units: string) => parseUnits(units, 12);
@@ -157,5 +158,72 @@ void describe('Judge review 2026-12-18 (S-1, S-2)', async function () {
     assert.equal(await vault.read.lastNav(), d0.clearValue >> 64n);
     assert.equal(await vault.read.tradesSinceSnapshot(), 1n); // the lone close waits for the next epoch's gate
     await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
+  });
+
+  void it('LIQ FRESHNESS FIXED: liquidation proof fails if TWAP recovers >0.5% or exceeds 2m TTL', async function () {
+    const id = await open(alice, true, 100_000n, 5); // 5x long, size 500k
+    await push(pct(-1_900n)); // -19% crash -> liquidatable
+    await (await V(keeper)).write.requestLiquidationCheck([id]);
+    const dec = await fhevm.helpers.decryptPublicBoolWithSignatures({
+      ebool: (await vault.read.getPendingCheck([id, LIQ]))[2] as Hex,
+    });
+    assert.equal(dec.clearValue, true);
+
+    // Price recovers +2% while proof is in flight: finalizeLiquidation must reject stale proof!
+    await push(pct(-1_700n));
+    await assert.rejects(
+      (await V(keeper)).write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]),
+      (e: Error) => e.message.includes('CheckExpired'),
+    );
+    assert.equal((await vault.read.getPosition([id]))[3], true); // still open!
+
+    // Wait past the tightened 2-minute liquidation TTL (121s): proof is expired even if price returns
+    await networkHelpers.time.increase(121);
+    await push(pct(-1_900n));
+    await assert.rejects(
+      (await V(keeper)).write.finalizeLiquidation([id, true, dec.checkSignaturesArgs.decryptionProof]),
+      (e: Error) => e.message.includes('CheckExpired'),
+    );
+  });
+
+  void it('LP ROUNDING FIXED: multi-LP partial withdrawal preserves exact sum(lpShares) == totalLpShares invariant', async function () {
+    // Seed two more LPs so 3 LPs share the vault and withdraw in the same partial-fill batch.
+    await fundAgent(bob, 'bob-lp', 0n);
+    await fundAgent(keeper, 'keeper-lp', 0n);
+    const fee = (await vault.read.execFeeBnb()) as bigint;
+    for (const w of [bob, keeper]) {
+      await (await as('TestUSDT', usdt.address, w)).write.approve([vault.address, unitsToWei('25000000000')]);
+      await (await V(w)).write.requestDepositLP([unitsToWei('25000000000')], { value: fee });
+    }
+    await networkHelpers.time.increase(3_600);
+    await push(PRICE);
+    await snapshot(); // batch 2: mints shares for bob & keeper
+    await (await V(bob)).write.claimLp([2n, bob.account.address]);
+    await (await V(keeper)).write.claimLp([2n, keeper.account.address]);
+
+    // Reserve liquidity via an open position so withdrawals are only partially filled (creating non-divisible burnedShares).
+    await open(alice, true, 10_000_000_000n, 3); // 30B reserved maxProfit vs 100B pool
+
+    // All 3 LPs request odd share amounts in batch 3 (partial fill forces rounding on per-user burn).
+    const sLp = (await vault.read.lpShares([lp.account.address])) as bigint;
+    const sBob = (await vault.read.lpShares([bob.account.address])) as bigint;
+    const sKeeper = (await vault.read.lpShares([keeper.account.address])) as bigint;
+    await (await V(lp)).write.requestWithdrawLP([sLp - 7n], { value: fee });
+    await (await V(bob)).write.requestWithdrawLP([sBob - 3n], { value: fee });
+    await (await V(keeper)).write.requestWithdrawLP([sKeeper - 1n], { value: fee });
+
+    await networkHelpers.time.increase(3_600);
+    await push(PRICE);
+    await snapshot(); // batch 3 settles with partial withdrawal fill
+    await (await V(lp)).write.claimLp([3n, lp.account.address]);
+    await (await V(bob)).write.claimLp([3n, bob.account.address]);
+    await (await V(keeper)).write.claimLp([3n, keeper.account.address]);
+
+    const afterLp = (await vault.read.lpShares([lp.account.address])) as bigint;
+    const afterBob = (await vault.read.lpShares([bob.account.address])) as bigint;
+    const afterKeeper = (await vault.read.lpShares([keeper.account.address])) as bigint;
+    const total = (await vault.read.totalLpShares()) as bigint;
+
+    assert.equal(afterLp + afterBob + afterKeeper, total);
   });
 });
