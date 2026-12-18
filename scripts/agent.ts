@@ -6,6 +6,8 @@
 //   AGENT_CMD=grant    POSITION=1 VIEWER=0xOwnerWallet
 //   AGENT_CMD=show     [POSITION=1]                   (decrypts your own positions locally)
 //   AGENT_CMD=close    POSITION=1
+//   AGENT_CMD=lp-deposit AMOUNT=50000                 (whole USDT from the wallet; settles at the next epoch NAV)
+//   AGENT_CMD=lp-claim   [BATCH=2]                    (claim shares/payout of a settled batch; default: all settled)
 import { network } from 'hardhat';
 import { getAddress } from 'viem';
 
@@ -40,6 +42,44 @@ switch (env.AGENT_CMD) {
     await agent.setTpSl(BigInt(need('POSITION')), Number(env.TP ?? 0), Number(env.SL ?? 0));
     console.log('encrypted TP/SL set');
     break;
+  case 'lp-deposit': {
+    const amount = BigInt(need('AMOUNT')) * 10n ** 18n; // public 18-decimal USDT
+    const c = agent.c;
+    await (
+      await conn.viem.getPublicClient()
+    ).waitForTransactionReceipt({
+      hash: await c.asset.write.approve([d.contracts.vault, amount]),
+    });
+    const fee = await c.vault.read.execFeeBnb();
+    const batch = await c.vault.read.currentBatch();
+    await (
+      await conn.viem.getPublicClient()
+    ).waitForTransactionReceipt({
+      hash: await c.vault.write.requestDepositLP([amount], { value: fee }),
+    });
+    console.log(`LP deposit of ${need('AMOUNT')} USDT queued in batch #${batch}; claim it after the next epoch NAV`);
+    break;
+  }
+  case 'lp-claim': {
+    const c = agent.c;
+    const last = (await c.vault.read.currentBatch()) - 1n;
+    const batches = env.BATCH ? [BigInt(env.BATCH)] : Array.from({ length: Number(last) }, (_, i) => BigInt(i + 1));
+    for (const b of batches) {
+      if (!(await c.vault.read.lpBatch([b])).settled) continue;
+      try {
+        await (
+          await conn.viem.getPublicClient()
+        ).waitForTransactionReceipt({
+          hash: await c.vault.write.claimLp([b, agent.address]),
+        });
+        console.log(`claimed batch #${b}`);
+      } catch {
+        // nothing of ours in this batch, or already claimed
+      }
+    }
+    console.log(`LP shares: ${(await c.vault.read.lpShares([agent.address])).toLocaleString()}`);
+    break;
+  }
   case 'grant':
     await agent.grantViewer(BigInt(need('POSITION')), getAddress(need('VIEWER')));
     console.log('viewer granted');
