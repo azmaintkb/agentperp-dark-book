@@ -70,7 +70,7 @@ const d: Deployment = {
     cToken: cToken.address,
     vault: vault.address,
   },
-  markets: preset.markets.map((m, i) => ({ id: i, symbol: m.symbol, oracleMarketId: m.oracleMarketId })),
+  markets: marketParams().map((m, i) => ({ id: i, symbol: m.symbol, oracleMarketId: m.oracleMarketId })),
 };
 for (const m of marketParams())
   await vault.write.addMarket([m.symbol, m.oracleMarketId, m.maxSize, m.maxOiPerSide, m.minCollateral]);
@@ -84,7 +84,7 @@ const keeper = await DarkBookKeeper.create(
   conn,
   d,
   keeperW,
-  async (m) => ({ spot: prices[m], twap: prices[m] }),
+  async (m) => (prices[m] ? { spot: prices[m], twap: prices[m] } : null),
   log,
   0,
 );
