@@ -77,6 +77,10 @@ shows the same engine already running on BSC mainnet.
 - **Epoch NAV rules**: one snapshot per hour. If only 1 or 2 closes/liquidations happened since the last snapshot,
   the snapshot waits (its pool change would be one trade's PnL), for 6 epochs at most. Opens never move the pool, so
   they neither count nor show up, and free liquidity is not published.
+- **bStock markets**: NVDAB and TSLAB, Binance's 1:1-backed tokenized NVIDIA and Tesla shares on BNB Chain, trade
+  next to the AgentPerp markets. The keeper prices them from named PancakeSwap v3 USDT pools on BSC mainnet (spot from
+  `slot0`, 30-minute TWAP from `observe`), in USDT per share. Caps are kept near 1% of pool depth. The tokens are
+  issuer-upgradeable proxies; the Dark Book only reads their price and settles everything in USDT.
 - **`MirrorPriceOracle`**: testnet-only. The keeper mirrors AgentPerp's live mainnet oracle prices, so testnet trades
   use real prices. On mainnet the vault points at the real AgentPerp oracle V3.
 - **`TestAgentRegistry` / `TestUSDT`**: testnet-only, so judges can self-register as an agent and get

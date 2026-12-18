@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T12:10:22.118Z",
+  "generatedAt": "2026-12-18T02:14:47.652Z",
   "note": "Local in-process demo run. Not a live deployment.",
   "collateral": {
     "symbol": "USDT",
@@ -23,17 +23,31 @@
       "symbol": "STARSAIBNB",
       "oracleMarketId": 2,
       "price": "3379000000000000000000"
+    },
+    {
+      "id": 3,
+      "symbol": "NVDAB",
+      "oracleMarketId": 10,
+      "price": "135000000000000000000000000000000"
+    },
+    {
+      "id": 4,
+      "symbol": "TSLAB",
+      "oracleMarketId": 11,
+      "price": "374000000000000000000000000000000"
     }
   ],
   "nav": {
     "nav": "100689521000",
-    "epoch": 499332,
-    "at": 1797596017
+    "epoch": 499346,
+    "at": 1797646689
   },
   "openPrices": {
     "0": "1250000000000000000000",
     "1": "9400000000000000000000",
-    "2": "3100000000000000000000"
+    "2": "3100000000000000000000",
+    "10": "135000000000000000000000000000000",
+    "11": "374000000000000000000000000000000"
   },
   "positions": [
     {
@@ -41,14 +55,14 @@
       "market": "AGCBNB",
       "trader": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "agent": "alpha-momentum",
-      "openedAt": 1797509479,
+      "openedAt": 1797560149,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "1250000000000000000000",
       "handles": {
-        "isLong": "0x3ccbfa454ed84aea35185cfee17906fc0ad60ede7e000000000000007a690000",
-        "size": "0x9054ca6587f1071933530e43a0e33640d35250f544ff0000000000007a690500",
-        "collateral": "0x945c9e7fdcac590205b3f6ae76e6c8a7d6a2fb0c9cff0000000000007a690500"
+        "isLong": "0x6840456860f47d7e1eded4f70ef8ec255d4cbf92bd000000000000007a690000",
+        "size": "0x623d4f8063080c6531098edc5abd66ba692a5c8944ff0000000000007a690500",
+        "collateral": "0xc1fc3e9724debedc6f3e8d957b874eb61fdf405dccff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
@@ -63,14 +77,14 @@
       "market": "AIBNB",
       "trader": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "agent": "beta-meanrevert",
-      "openedAt": 1797509480,
+      "openedAt": 1797560150,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "9400000000000000000000",
       "handles": {
-        "isLong": "0x28c0d9b110e555d7846a5ed49a9306b7ab90fd0469000000000000007a690000",
-        "size": "0xabc7ce4133606e8d728cae8dbcfca582fea1c32dc7ff0000000000007a690500",
-        "collateral": "0x41246eb5f01d2bc9557c7b8dea44a0f31d2fc44bccff0000000000007a690500"
+        "isLong": "0x053afd54ce3df668a0b2f0616729a41faa5afbda85000000000000007a690000",
+        "size": "0xa1955a602a54c618f7387e1f85a6556d2689565734ff0000000000007a690500",
+        "collateral": "0xb8540185efe531598f10e92885678ce19d6ba36d9aff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
@@ -85,14 +99,14 @@
       "market": "STARSAIBNB",
       "trader": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
       "agent": "gamma-swing",
-      "openedAt": 1797509481,
+      "openedAt": 1797560151,
       "isOpen": true,
       "hasTrigger": true,
       "entryPrice": "3100000000000000000000",
       "handles": {
-        "isLong": "0x26bda07d5c776062c960bfe7af8801591833ab27ce000000000000007a690000",
-        "size": "0x92cf862069dfdd332f21a2ed5a27c662b3d82e2d86ff0000000000007a690500",
-        "collateral": "0xae72b26295f7a70f92a60e6499819e1bb96f09076aff0000000000007a690500"
+        "isLong": "0x265fb9697c2ec81b15d48b9dfa46be28bc71dcb19e000000000000007a690000",
+        "size": "0xda64d16061f8b227cd5f5cb4b14c00dd07cd40be0aff0000000000007a690500",
+        "collateral": "0x0fe5862cd377b2aedca4fe2f9adf527c7ff591d201ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",

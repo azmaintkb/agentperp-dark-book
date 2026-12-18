@@ -34,6 +34,9 @@ const prices: Record<number, bigint> = {
   0: 1_250_000_000_000_000_000_000n,
   1: 9_400_000_000_000_000_000_000n,
   2: 3_100_000_000_000_000_000_000n,
+  // bStocks, in USDT per share (1e30 precision), roughly the PancakeSwap pool prices
+  10: 135n * 10n ** 30n, // NVDAB
+  11: 374n * 10n ** 30n, // TSLAB
 };
 const move = (m: number, bps: bigint) => (prices[m] = (prices[m] * (10_000n + bps)) / 10_000n);
 
@@ -70,7 +73,7 @@ const d: Deployment = {
     cToken: cToken.address,
     vault: vault.address,
   },
-  markets: preset.markets.map((m, i) => ({ id: i, symbol: m.symbol, oracleMarketId: m.oracleMarketId })),
+  markets: marketParams().map((m, i) => ({ id: i, symbol: m.symbol, oracleMarketId: m.oracleMarketId })),
 };
 for (const m of marketParams())
   await vault.write.addMarket([m.symbol, m.oracleMarketId, m.maxSize, m.maxOiPerSide, m.minCollateral]);
@@ -84,7 +87,7 @@ const keeper = await DarkBookKeeper.create(
   conn,
   d,
   keeperW,
-  async (m) => ({ spot: prices[m], twap: prices[m] }),
+  async (m) => (prices[m] ? { spot: prices[m], twap: prices[m] } : null),
   log,
   0,
 );
