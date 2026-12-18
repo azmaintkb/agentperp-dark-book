@@ -624,7 +624,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await vault.write.flushFees();
     assert.equal(await tokenBalance(owner), 50n); // 5% of 1,000
     // 80% (800) was dripped into _pool on flushFees (visible on next epoch NAV); 150 sits in the keeper pot, below
-    // the 0.5 USDT bounty, so the flusher got nothing
+    // the 0.2 USDT bounty, so the flusher got nothing
     const { pool } = await publishNav();
     assert.equal(pool, 5_000_800n);
   });
