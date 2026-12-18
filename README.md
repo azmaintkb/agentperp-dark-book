@@ -35,14 +35,16 @@ shows the same engine already running on BSC mainnet.
   failed.
 - **Self-funding watchers (no free orders).** Every `openPosition`, `requestDepositLP`, and `requestWithdrawLP` attaches
   the same flat native BNB execution fee (`execFeeBnb`, default `0.0003 BNB`, owner-settable up to `0.01 BNB`). On
-  liquidation or TP/SL, 100% of the position's escrowed BNB goes straight to the finalizing keeper; on a manual close,
-  50% is refunded to the trader and 50% joins the current LP batch's `keeperFee`, paid out in BNB to whoever finalizes
-  that epoch's NAV snapshot. Because every order pays the exact same public BNB amount, it reveals nothing, keeps
+  liquidation, 100% of the position's escrowed BNB goes straight to the liquidating keeper. On a manual close or a
+  TP/SL close, 50% goes to the caller (the trader, or the keeper that ran the TP/SL) and 50% joins the current LP
+  batch's `keeperFee`, paid out in BNB to whoever finalizes that epoch's NAV snapshot. No close path refunds the
+  whole fee, so an empty order always costs half of it, even if its owner runs its TP/SL from a second address. Because every order pays the exact same public BNB amount, it reveals nothing, keeps
   permissionless watchers profitable in BNB, and makes empty-order spam cost real BNB.
 - **Keeper pot (USDT).** 15% of every trading fee goes into an encrypted keeper pot (added at the daily fee flush).
-  Each keeper action (a liquidation, a TP/SL close, an hourly NAV snapshot, the daily fee flush) pays its caller a
+  Each keeper action (a liquidation, an hourly NAV snapshot, the daily fee flush) pays its caller a
   flat 0.2 USDT bounty from the pot, on top of the BNB fee, as long as the pot holds at least 0.2 USDT; otherwise
-  it pays 0. All-or-nothing payouts tell a keeper at most one bit about the pot, never its size.
+  it pays 0. All-or-nothing payouts tell a keeper at most one bit about the pot, never its size. TP/SL closes earn
+  no pot bounty: a trader could set a 1 ppm TP/SL on an empty order and farm the shared pot (review S-2).
 - **Side-neutral execution.** Opens and closes use the TWAP for both sides (V3 uses max/min of spot and TWAP,
   which would leak direction). TP/SL are stored as relative moves, so a TP level can't reveal the side either.
 
@@ -70,7 +72,7 @@ shows the same engine already running on BSC mainnet.
 - **LP side**: LPs queue deposits (public USDT) and withdrawals (shares) with `requestDepositLP` /
   `requestWithdrawLP`. Once per hour (epoch) anyone can call `requestNavSnapshot`, which closes the batch and
   publicly decrypts the pool balance together with the batch's withdrawal fill (one `euint128`). The fill is the
-  largest of 100%, 50%, 25% or 12.5% of the queued shares' value that fits in free liquidity (else 0), computed under
+  largest of 100%, 50%, 25% ... down to 1/128 of the queued shares' value that fits in free liquidity (else 0), computed under
   FHE and escrowed out of the pool at request time, so LP exits can never take funds reserved for open positions'
   max profit. `finalizeNavSnapshot` settles the whole batch at that NAV and LPs collect with `claimLp` (unfilled
   shares come back). Requests in the batch that is still open can be cancelled with `cancelLpRequests`.
@@ -120,8 +122,9 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   keeper's proof window. Collateral can't be topped up while a liquidation check is pending (top up before it
   instead). Changing TP/SL cancels only a pending TP/SL check, and TP/SL checks respect the 60s minimum hold and
   settle at the mark price when finalized. A pending NAV request can't be replaced for 10 minutes; trades in
-  between don't void its proof (LP flows only happen at finalize). An expired request returns its escrow to the
-  pool and the same batch is snapshotted again.
+  between don't void its proof (LP flows only happen at finalize). An expired request is reopened with the same
+  handle and value, never re-snapshotted: a second pool value in the same epoch would isolate the trades in between
+  (review S-1). The batch then settles at that earlier NAV.
 - **Spread**: opens and closes pay the public |spot - TWAP| gap on top of the 0.10% fee (same for both sides), so a
   lagging TWAP can't be traded against the LPs. Opens revert (publicly, leaking nothing) when the gap is over 3%, so
   an encrypted order can't open already liquidatable. TP/SL checks and closes wait while the gap is over 3% (the

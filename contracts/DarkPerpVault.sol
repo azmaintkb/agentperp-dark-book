@@ -25,11 +25,11 @@ import {IAgentIdRegistry, IPriceOracle} from "./interfaces/IDarkBookExternal.sol
 ///    whether TP/SL is set, and one bit per keeper check ("liquidatable?" / "TP-SL hit?").
 ///  - Orders never revert on a secret condition. An order that breaks a cap (leverage, size, open
 ///    interest, LP liquidity) opens as an empty position (size 0, no fee) that can be closed for a full
-///    refund, so a revert can never reveal which encrypted check failed.
+///    collateral refund, so a revert can never reveal which encrypted check failed.
 ///
 /// Economics mirror AgentPerpVault V3: 1x to 5x leverage, 0.10% fee per side (80% LP real yield, 15% keeper
 /// pot, 5% owner), 0.10%/day borrow fee to LPs, max profit min(size, 3x collateral), 5% maintenance margin,
-/// 5% liquidator reward, 80% max LP utilisation, plus a flat BNB execution fee that self-funds watchers.
+/// liquidator reward of 5% of the market's minimum collateral, 80% max LP utilisation, plus a flat BNB execution fee that self-funds watchers.
 ///
 /// Collateral: USDT through its ERC-7984 wrapper (cUSDT, 6 confidential decimals).
 /// Amounts are in the wrapper's units. Prices use the AgentPerp oracle's 1e30 precision.
@@ -102,7 +102,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         bool hasTrigger; // TP or SL set (levels stay encrypted)
         uint64 nonce; // bumps when collateral changes or the position closes; invalidates in-flight checks
         uint64 triggerNonce; // bumps when TP/SL changes; invalidates in-flight TP/SL checks only
-        uint96 execFee; // flat BNB escrowed for the watcher (100% to keeper on liq/TP-SL; 50% refunded / 50% to NAV batch on manual close)
+        uint96 execFee; // flat BNB escrow: 100% to the liquidator; on manual close or TP/SL 50% to the caller, 50% to the NAV batch
         uint256 entryPrice; // public 1e30 TWAP at open
         ebool isLong;
         euint64 size;
@@ -135,7 +135,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         bool settled;
         uint64 nav; // pool balance in the batch's snapshot, before the batch's own flows
         uint64 paidUnits; // units paid to withdrawers (less than requested when free liquidity is short)
-        uint96 keeperFee; // BNB attached by LP requests & manual closes in this batch; paid to finalizeNavSnapshot caller
+        uint96 keeperFee; // BNB from LP requests + half of each manual/TP-SL close's exec fee; paid to finalizeNavSnapshot caller
         uint256 mintedShares;
         uint256 burnedShares;
     }
@@ -188,7 +188,6 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
     // Epoch NAV, published by public decryption of (pool, withdrawal fill) packed into one euint128
     euint128 private _pendingNav;
-    euint64 private _navEscrow; // withdrawal fill set aside at request time, so new orders can't reserve it
     bool public navPending;
     uint64 public lastNav; // pool balance after the last settled batch
     uint256 public lastNavAt;
@@ -382,7 +381,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         size = FHE.select(ok, size, zero);
         maxProfit = FHE.select(ok, maxProfit, zero);
         // Fee + side-neutral spread (|spot - TWAP|): opening at a lagging TWAP can't be arbitraged, and both
-        // sides pay the same, so the charge reveals nothing. size <= 5x received, so fee <= 75.5% of received.
+        // sides pay the same, so the charge reveals nothing. size <= 5x received, and spread <= 3% at open, so fee <= 15.5% of received.
         euint64 fee = FHE.div(FHE.mul(size, TRADE_FEE_BPS + spreadBps), BPS);
         euint64 collateral = FHE.sub(received, fee);
 
@@ -542,8 +541,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         if (!triggered) return;
         // Settle at the current mark, not the price locked at request time: otherwise the request works as a
         // free 10-minute look-back option on the exit price.
+        // No keeper-pot bounty here: an empty order's owner could run its own TP/SL and farm the pot (review S-2).
+        // The keeper is paid from this position's own execution fee only.
         _settle(positionId, CheckKind.Trigger);
-        _payKeeper();
     }
 
     // ---------------------------------------------------------------------
@@ -573,7 +573,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Queue a withdrawal of LP shares. The shares are locked now and paid at the next epoch NAV, in the
-    ///         confidential token (unwrap via the token). If free liquidity is short, the batch is filled at 1/2, 1/4 or 1/8 of
+    ///         confidential token (unwrap via the token). If free liquidity is short, the batch is filled at 1/2, 1/4 ... down to 1/128 of
     ///         its value (pro rata for every LP in it) and the rest of the shares are returned on claim.
     function requestWithdrawLP(uint256 shares) external payable nonReentrant returns (uint256 batchId) {
         if (msg.value != execFeeBnb) revert BadAmount();
@@ -643,10 +643,10 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     ///         several closes/liquidations (or none), or MAX_QUIET_EPOCHS have passed. Only aggregates are revealed.
     function requestNavSnapshot() external returns (bytes32 handle) {
         if (navPending) {
-            // A pending request can't be replaced while its proof window is open: a new handle would void the
-            // keeper's KMS proof. After the window, the same batch is snapshotted again.
+            // A pending request can't be replaced while its proof window is open. After the window it is only
+            // reopened with the SAME handle: a fresh snapshot would publish a second pool value in this epoch, and
+            // the difference would isolate the trades in between, bypassing the epoch/min-trade gate (review S-1).
             if (block.timestamp <= navRequestedAt + NAV_REQUEST_TTL) revert NavRequestPending();
-            _pool = _persist(FHE.add(_pool, _navEscrow));
         } else {
             uint256 epoch = block.timestamp / EPOCH_LENGTH;
             if (epoch <= lastNavEpoch) revert EpochNotOver();
@@ -656,30 +656,29 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
             tradesSinceSnapshot = 0;
             pendingBatch = currentBatch++;
             navPending = true;
-        }
 
-        LpBatch storage b = _lpBatches[pendingBatch];
-        euint64 pool = _pool;
-        euint64 fill = FHE.asEuint64(0);
-        if (b.withdrawShares != 0) {
-            // fill = the largest of want, want/2, want/4, want/8 (or 0) that fits in free liquidity. Paying at most
-            // the free liquidity keeps pool >= reserved max profit, so every open position stays covered. The
-            // coarse steps matter: an exact min(want, free) would publish free liquidity, and so reserved max
-            // profit, whenever the queue is larger than it (review R-1). Now only a factor-of-2 bracket leaks.
-            euint64 capacity = FHE.mul(FHE.div(pool, 10), MAX_UTILIZATION_BPS / 1_000);
-            euint64 free = FHE.select(FHE.ge(capacity, _reserved), FHE.sub(capacity, _reserved), FHE.asEuint64(0));
-            euint128 want = FHE.div(FHE.mul(FHE.asEuint128(pool), uint128(b.withdrawShares)), SafeCast.toUint128(totalLpShares));
-            fill = _quantizedFill(FHE.asEuint64(want), free);
-            _pool = _persist(FHE.sub(pool, fill)); // escrowed until finalize (or returned if the request expires)
-        }
-        _navEscrow = _persist(fill);
+            LpBatch storage b = _lpBatches[pendingBatch];
+            euint64 pool = _pool;
+            euint64 fill = FHE.asEuint64(0);
+            if (b.withdrawShares != 0) {
+                // fill = the largest of want, want/2, ... want/128 (or 0) that fits in free liquidity. Paying at
+                // most the free liquidity keeps pool >= reserved max profit, so every open position stays covered.
+                // The coarse steps matter: an exact min(want, free) would publish free liquidity, and so reserved
+                // max profit, whenever the queue is larger than it (review R-1). Only a factor-of-2 bracket leaks.
+                euint64 capacity = FHE.mul(FHE.div(pool, 10), MAX_UTILIZATION_BPS / 1_000);
+                euint64 free = FHE.select(FHE.ge(capacity, _reserved), FHE.sub(capacity, _reserved), FHE.asEuint64(0));
+                euint128 want = FHE.div(FHE.mul(FHE.asEuint128(pool), uint128(b.withdrawShares)), SafeCast.toUint128(totalLpShares));
+                fill = _quantizedFill(FHE.asEuint64(want), free);
+                _pool = _persist(FHE.sub(pool, fill)); // set aside for the batch; paid out at claim
+            }
 
-        euint128 packed = FHE.or(FHE.shl(FHE.asEuint128(pool), uint8(64)), FHE.asEuint128(fill));
-        FHE.allowThis(packed);
-        FHE.makePubliclyDecryptable(packed);
-        _pendingNav = packed;
+            euint128 packed = FHE.or(FHE.shl(FHE.asEuint128(pool), uint8(64)), FHE.asEuint128(fill));
+            FHE.allowThis(packed);
+            FHE.makePubliclyDecryptable(packed);
+            _pendingNav = packed;
+        }
         navRequestedAt = block.timestamp;
-        handle = euint128.unwrap(packed);
+        handle = euint128.unwrap(_pendingNav);
         emit NavRequested(pendingBatch, handle);
     }
 
@@ -840,14 +839,12 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         p.execFee = 0;
         _release(p);
         _pay(p.trader, payout);
-        if (reason == CheckKind.None) {
-            // Manual close: refund half to trader, half funds the epoch NAV keeper batch (keeps empty-order spam costly).
-            uint256 refund = execFee / 2;
-            _lpBatches[currentBatch].keeperFee += uint96(execFee - refund);
-            _sendBnb(msg.sender, refund);
-        } else {
-            _sendBnb(msg.sender, execFee);
-        }
+        // Manual close or TP/SL: the caller (trader or TP/SL keeper) gets half, the other half funds the epoch NAV
+        // keeper batch. Never a full refund, so empty orders can't pad the NAV trade count for free, even when
+        // the trader runs their own TP/SL from a second address (review S-2).
+        uint256 half = execFee / 2;
+        _lpBatches[currentBatch].keeperFee += uint96(execFee - half);
+        _sendBnb(msg.sender, half);
 
         emit PositionClosed(positionId, p.trader, price, reason);
     }
