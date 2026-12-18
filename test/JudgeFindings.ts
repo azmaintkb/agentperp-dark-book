@@ -157,7 +157,11 @@ void describe('Judge review 2026-12-18 (S-1, S-2)', async function () {
     await vault.write.finalizeNavSnapshot([d0.clearValue, d0.checkSignaturesArgs.decryptionProof]);
     assert.equal(await vault.read.lastNav(), d0.clearValue >> 64n);
     assert.equal(await vault.read.tradesSinceSnapshot(), 1n); // the lone close waits for the next epoch's gate
-    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
+    // No snapshot can isolate the lone close: same epoch -> EpochNotOver, next epoch -> NotEnoughActivity (which one
+    // depends on where the test's wall-clock start falls inside the hour).
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) =>
+      /EpochNotOver|NotEnoughActivity/.test(e.message),
+    );
   });
 
   void it('LIQ FRESHNESS FIXED: liquidation proof fails if TWAP recovers >0.5% or exceeds 2m TTL', async function () {
