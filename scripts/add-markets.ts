@@ -3,6 +3,7 @@
 //
 //   npx hardhat run scripts/add-markets.ts --network bscTestnet
 import { network } from 'hardhat';
+import { parseEventLogs } from 'viem';
 
 import { contractsFor, loadDeployment, marketParams, saveDeployment } from './lib/darkbook.js';
 
@@ -17,10 +18,14 @@ const pc = await conn.viem.getPublicClient();
 const have = new Set(d.markets.map((m) => m.symbol));
 for (const m of marketParams()) {
   if (have.has(m.symbol)) continue;
-  const id = Number(await c.vault.read.marketCount());
-  await pc.waitForTransactionReceipt({
+  const receipt = await pc.waitForTransactionReceipt({
     hash: await c.vault.write.addMarket([m.symbol, m.oracleMarketId, m.maxSize, m.maxOiPerSide, m.minCollateral]),
   });
+  // Take the id from the receipt's MarketAdded event: a load-balanced RPC can answer marketCount() from a node
+  // that hasn't seen the new block yet.
+  const [added] = parseEventLogs({ abi: c.vault.abi, logs: receipt.logs, eventName: 'MarketAdded' });
+  if (!added) throw new Error(`addMarket ${m.symbol}: no MarketAdded event in ${receipt.transactionHash}`);
+  const id = Number(added.args.marketId);
   d.markets.push({ id, symbol: m.symbol, oracleMarketId: m.oracleMarketId });
   saveDeployment(d);
   console.log(`added market #${id} ${m.symbol} (oracle market ${m.oracleMarketId})`);
