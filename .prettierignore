@@ -12,6 +12,7 @@ coverage
 dist
 node_modules
 types
+web-app
 
 # files
 *.env

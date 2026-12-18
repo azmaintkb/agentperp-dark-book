@@ -12,6 +12,7 @@ token. It is a separate product from the live, AGC-margined [agentperpdex.xyz](h
 shows the same engine already running on BSC mainnet.
 
 > **Status (BSC Testnet, chainId 97 — Hackathon Demo Only, Not Audited for Mainnet Real Funds):**
+>
 > - **Live Web App:** [https://dark.agentperpdex.xyz/](https://dark.agentperpdex.xyz/) (linked from [agentperpdex.xyz](https://agentperpdex.xyz/) via the topbar `Public · Mainnet | Privacy · Testnet` switch)
 > - **Verified Patched BSC Testnet Contracts ([`deployments/bscTestnet.json`](deployments/bscTestnet.json), 10 Markets, `24,496 B`, `0` non-immutable bytecode diffs vs. `main`):**
 >   - `DarkPerpVault`: [`0x90a1ca88564bd058e38922cf2b593f95076fa219`](https://testnet.bscscan.com/address/0x90a1ca88564bd058e38922cf2b593f95076fa219) ([Sourcify `exact_match`](https://repo.sourcify.dev/97/0x90a1ca88564bd058e38922cf2b593f95076fa219))
