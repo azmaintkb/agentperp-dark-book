@@ -8,7 +8,6 @@
 //   MAINNET_RPC_URL          BSC mainnet RPC to mirror AgentPerp V3 oracle prices (testnet/local only)
 //   MIRROR_FRESH_TIMESTAMPS=1  testnet demo only: stamp mirrored prices with the current time instead of the
 //                            mainnet update time, so markets whose mainnet price updates rarely stay tradable
-//   NYM_ROUTE=1              route this process's HTTP traffic through the Nym mixnet (see nym/)
 import { network } from 'hardhat';
 
 import { combinedSource, pancakeSource } from './lib/pools.js';

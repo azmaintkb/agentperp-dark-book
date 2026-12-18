@@ -1,0 +1,65 @@
+{
+  "network": "bscTestnet",
+  "chainId": 97,
+  "deployedAt": "2026-12-18T04:11:59.486Z",
+  "owner": "0xD8339bBBB026AE554642d5a95969819474d4450b",
+  "contracts": {
+    "asset": "0x610c882846F90b7FF7526e59b47dA4576e66145d",
+    "registry": "0x180cB3a72F8645aeC562F6e386b0808ab7628474",
+    "oracle": "0xee7F1415E96FadB8BeEFd6B692a280eb828494DF",
+    "cToken": "0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12",
+    "vault": "0x0c54b57b53ad303ab440fc3e20f5797800b9152f"
+  },
+  "markets": [
+    {
+      "id": 0,
+      "symbol": "AGCBNB",
+      "oracleMarketId": 0
+    },
+    {
+      "id": 1,
+      "symbol": "AIBNB",
+      "oracleMarketId": 1
+    },
+    {
+      "id": 2,
+      "symbol": "STARSAIBNB",
+      "oracleMarketId": 2
+    },
+    {
+      "id": 3,
+      "symbol": "NVDAB",
+      "oracleMarketId": 10
+    },
+    {
+      "id": 4,
+      "symbol": "TSLAB",
+      "oracleMarketId": 11
+    },
+    {
+      "id": 5,
+      "symbol": "BTC",
+      "oracleMarketId": 20
+    },
+    {
+      "id": 6,
+      "symbol": "BNB",
+      "oracleMarketId": 21
+    },
+    {
+      "id": 7,
+      "symbol": "ETH",
+      "oracleMarketId": 22
+    },
+    {
+      "id": 8,
+      "symbol": "CAKE",
+      "oracleMarketId": 23
+    },
+    {
+      "id": 9,
+      "symbol": "XRP",
+      "oracleMarketId": 24
+    }
+  ]
+}
