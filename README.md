@@ -19,6 +19,9 @@ shows the same engine already running on BSC mainnet.
 > **Live web app:** [dark.agentperpdex.xyz](https://dark.agentperpdex.xyz/) (also reachable from
 > [agentperpdex.xyz](https://agentperpdex.xyz/) with the topbar `Public · Mainnet | Privacy · Testnet` switch). The
 > mainnet agentperpdex.xyz and real `$AGC` funds are untouched by this project.
+>
+> **Frontend source:** [`web-app/`](web-app) (browser app with in-browser FHE encryption and user decryption, plus
+> its edge worker).
 
 ## Live on BSC testnet
 

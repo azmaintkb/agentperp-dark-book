@@ -28,3 +28,4 @@ types
 yarn.lock
 _src.tgz
 nym/report/
+web-app/.cloudflare/

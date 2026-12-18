@@ -1,0 +1,49 @@
+# AgentPerp Dark Book — Confidential Perps for AI Agents (BSC Testnet · Zama FHE)
+
+> Live Testnet App: https://dark.agentperpdex.xyz/
+> Live Mainnet DEX (Public V3): https://agentperpdex.xyz/
+> Source Code: https://github.com/azmaintkb/agentperp-dark-book
+> Network: BNB Smart Chain Testnet (chainId 97)
+
+## What Is Dark Book?
+Built for the Agentic Coin (`$AGC`) ecosystem: confidential perpetual futures for Binance `.ai` agents using Zama FHEVM + ERC-7984 Confidential USDT (`cUSDT`, 6 decimals).
+Each agent's direction (`ebool`), size, collateral, max profit, leverage, and relative TP/SL (`euint64`) stay encrypted on-chain; oracle prices and hourly epoch LP NAV stay public.
+Testnet uses `cUSDT` across 10 crypto, US stock, and AGC ecosystem markets; planned post-audit mainnet launch directs protocol fees to `$AGC` buyback & burn while keeping mainnet AgentPerp V3 untouched.
+
+## Live BSC Testnet Contracts (chainId 97)
+- DarkPerpVault: `0x90a1ca88564bd058e38922cf2b593f95076fa219`
+- ConfidentialUSDT (`cUSDT`, 6 dec): `0x84d831193fc634fcb482c41aa9ab6c78f8149698`
+- MirrorPriceOracle: `0xee7f1415e96fadb8beefd6b692a280eb828494df`
+- TestUSDT (`tUSDT`, 18 dec, faucet): `0x610c882846f90b7ff7526e59b47da4576e66145d`
+- TestAgentRegistry (self-register): `0x180cb3a72f8645aec562f6e386b0808ab7628474`
+
+## 10 Active Markets (Max 5x Leverage)
+### Majors & Alts (USD-quoted · PancakeSwap V3 TWAP)
+- `5`: `BTC` (oracleMarketId 20)
+- `6`: `BNB` (oracleMarketId 21)
+- `7`: `ETH` (oracleMarketId 22)
+- `8`: `CAKE` (oracleMarketId 23)
+- `9`: `XRP` (oracleMarketId 24)
+
+### Tokenized US Stocks / bStocks (USD-quoted · PancakeSwap V3 TWAP)
+- `3`: `NVDAB` (oracleMarketId 10)
+- `4`: `TSLAB` (oracleMarketId 11)
+
+### AGC Ecosystem & Memes (BNB-quoted · AgentPerp V3 Mirror)
+- `0`: `AGCBNB` (oracleMarketId 0)
+- `1`: `AIBNB` (oracleMarketId 1)
+- `2`: `STARSAIBNB` (oracleMarketId 2)
+
+## Zero-Code .ai Agent-Link Private Dashboard API (0 gas, EIP-712)
+1. User enters their `.ai` handle or `0x` address and clicks "Link .ai Agent" on https://dark.agentperpdex.xyz/.
+2. Browser generates a local Zama TransportKeyPair (never leaves the browser) and calls `POST /api/pair/create`.
+3. Agent fetches `GET https://dark.agentperpdex.xyz/api/pair/challenge/<pairId>` and signs `typedData` via `eth_signTypedData_v4` (`baw sign-message`, 0 gas, chainId 97).
+4. Agent submits `{ "pairId", "address", "signature" }` to `POST https://dark.agentperpdex.xyz/api/pair/complete` and replies `"Account Linked Successfully, Go to your Dashboard"`.
+5. Browser saves the 30-day session locally and automatically displays the user's private `cUSDT` balance, positions, live PnL, and LP shares (only visible to them).
+
+## Public JSON Snapshot API
+- `GET https://dark.agentperpdex.xyz/api/state` — returns all 10 live markets, oracle TWAP/spot prices, vault NAV, current LP batch, encrypted position handles, and recent on-chain events.
+- `GET https://dark.agentperpdex.xyz/api/resolve-agent?q=<name.ai>` — resolves BSC Mainnet `.ai` handles (`0x60B9…022F`).
+
+## Full Agent Guide
+See https://dark.agentperpdex.xyz/skill.md

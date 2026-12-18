@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentPerp DEX — Privacy Mode (Zama FHE · BSC Testnet)</title>
+<meta name="description" content="Confidential perpetual futures for Binance .ai agents on BNB Chain powered by Zama FHEVM. Public settlement, private books.">
+<meta name="theme-color" content="#0c0b09">
+<link rel="icon" type="image/png" href="/logo.png">
+<link rel="apple-touch-icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<style>
+:root{
+  --bg:#0c0b09;--panel:#11100d;--raise:#17150f;--line:#2a2620;--line2:#1c1a16;
+  --fg:#e6e0d4;--muted:#8e877a;--dim:#5a554b;
+  --amber:#f2a93b;--amber-d:#3b2810;--amber-m:#6b4614;
+  --green:#9fd38a;--green-d:#1c2c18;--red:#e8553e;--red-d:#2d1511;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,"Noto Sans SC","PingFang SC",monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--mono);font-size:13px;line-height:1.55;font-variant-numeric:tabular-nums}
+a{color:var(--amber);text-decoration:none}
+a:hover{text-decoration:underline}
+button,input,select{font-family:inherit;font-size:inherit;color:inherit}
+button{cursor:pointer}
+.pad{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1200px;margin:0 auto}
+
+/* Sticky Topbar — matches agentperpdex.xyz */
+.bar{position:sticky;top:0;z-index:12;background:#0c0b09f0;backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.bar .wrap{display:flex;align-items:center;gap:10px;padding-block:10px;flex-wrap:wrap}
+.logo{font-weight:700;font-size:15px;color:var(--fg);display:inline-flex;align-items:center;letter-spacing:.02em}
+.logo:hover{text-decoration:none}
+.logo-img{width:26px;height:26px;border-radius:4px;border:1px solid var(--line);margin-right:8px;object-fit:cover;display:block}
+.logo i{width:.55em;height:1em;background:var(--amber);display:inline-block;margin-left:.15em;animation:1.1s step-end infinite blink}
+@keyframes blink{50%{opacity:0}}
+
+.mode-switch{display:inline-flex;border:1px solid var(--amber-m);background:var(--panel)}
+.mode-switch a,.mode-switch span{padding:2px 9px;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.mode-switch a{color:var(--muted)}
+.mode-switch a:hover{color:var(--fg);background:var(--raise);text-decoration:none}
+.mode-switch .active{background:var(--amber-d);color:var(--amber)}
+
+.badge{font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:2px 8px;border:1px solid var(--amber-m);color:var(--amber);background:var(--amber-d)}
+.badge.ro{border-color:#2c4a24;color:var(--green);background:var(--green-d)}
+.sp{flex:1}
+.nav{display:flex;gap:12px;font-size:12.5px;align-items:center;flex-wrap:wrap}
+.nav a{color:var(--muted)}
+.nav a:hover{color:var(--amber);text-decoration:none}
+.lang{display:flex;gap:2px}
+.lang button{background:none;border:1px solid transparent;color:var(--muted);padding:2px 8px;font-size:12px}
+.lang button[aria-pressed="true"]{border-color:var(--amber);color:var(--amber)}
+
+.menu-btn{display:none;background:var(--raise);border:1px solid var(--line);color:var(--fg);padding:4px 9px;font-size:16px;line-height:1;align-items:center;justify-content:center;min-height:30px}
+.menu-btn:hover,.menu-btn[aria-expanded="true"]{border-color:var(--amber);color:var(--amber);background:var(--amber-d)}
+.mobile-drawer{display:none;position:fixed;inset:0;top:49px;z-index:20;background:#0c0b09e8;backdrop-filter:blur(8px)}
+.mobile-drawer.open{display:block;animation:tabFade .14s ease-out}
+.mobile-drawer-panel{background:var(--panel);border-bottom:1px solid var(--amber-m);padding:10px 16px 14px;display:grid;gap:6px;box-shadow:0 16px 40px #000000b0}
+.m-tab-btn{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:11px 12px;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:space-between;text-align:left}
+.m-tab-btn.active{border-color:var(--amber);color:var(--amber);background:var(--amber-d)}
+.m-drawer-links{display:flex;gap:14px;flex-wrap:wrap;padding-top:8px;margin-top:4px;border-top:1px solid var(--line2);font-size:12px}
+
+/* Sticky Tab Bar */
+.tabbar{position:sticky;top:49px;z-index:9;background:#0c0b09f5;backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.tabbar-in{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding:6px 0}
+.tabbar-in::-webkit-scrollbar{display:none}
+.tab-btn{background:transparent;border:1px solid transparent;color:var(--muted);padding:7px 12px;font-size:12px;font-weight:600;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;flex-shrink:0;transition:color .15s,border-color .15s,background .15s}
+.tab-btn:hover{color:var(--fg);background:var(--raise)}
+.tab-btn.active{color:var(--amber);background:var(--amber-d);border-color:var(--amber-m)}
+.tab-cnt{font-size:10px;padding:0 5px;border:1px solid var(--line);color:var(--muted);background:var(--bg)}
+.tab-btn.active .tab-cnt{border-color:var(--amber-m);color:var(--amber);background:#171108}
+.tab-panel{display:none}
+.tab-panel.active{display:block;animation:tabFade .14s ease-out}
+@keyframes tabFade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+/* Hero, Stats, Quick Jumps */
+.hero{padding:28px 0 18px}
+h1{margin:0 0 8px;font-size:38px;line-height:1.12;letter-spacing:-.02em}
+h1 span{color:var(--amber)}
+.hero-sub{display:inline-flex;align-items:center;gap:7px;margin:0 0 14px;padding:3px 10px;font-size:11.5px;font-weight:700;letter-spacing:.18em;color:var(--amber);background:linear-gradient(90deg,#2a1d0b 0%,#15120d 100%);border:1px solid var(--amber-m);border-left:2px solid var(--amber)}
+.hero-sub::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--amber);box-shadow:0 0 8px var(--amber)}
+.lead{color:var(--muted);max-width:78ch;margin:0}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.pill{background:var(--raise);border:1px solid var(--line);padding:3px 10px;font-size:11.5px;color:var(--fg)}
+.pill b{color:var(--amber)}
+.banner{margin-top:14px;padding:10px 14px;border:1px dashed var(--amber-m);background:#17120a;color:var(--muted);font-size:12px}
+.banner b{color:var(--amber)}
+
+.agent-hub{margin-top:14px;padding:14px 16px;border:1px solid var(--amber-m);background:linear-gradient(180deg,#16130d 0%,var(--panel) 100%)}
+.agent-hub-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.agent-hub-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;font-weight:700;color:var(--fg)}
+.agent-dot{width:8px;height:8px;border-radius:50%;background:var(--dim);display:inline-block}
+.agent-dot.live{background:var(--green);box-shadow:0 0 8px var(--green)}
+.agent-hub-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.agent-in{background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:7px 10px;min-width:240px;flex:1;font-size:12px}
+.agent-in:focus{outline:none;border-color:var(--amber)}
+
+.pair-box{margin-top:12px;padding:12px;border:1px solid var(--amber-m);background:var(--bg)}
+.pair-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;font-size:12px}
+.poll-pill{font-size:11px;color:var(--green);display:inline-flex;align-items:center;gap:6px}
+.pair-manual{margin-top:8px;font-size:11.5px;color:var(--muted)}
+.pair-m-row{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+.pair-m-row input{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--line);padding:6px 9px}
+
+/* Private .ai Dashboard — matches agentperpdex.xyz mainnet */
+.priv-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
+.priv-kpi{background:var(--bg);border:1px solid var(--line2);padding:10px 12px}
+.priv-kpi span{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim)}
+.priv-kpi b{display:block;font-size:15px;margin-top:3px;font-weight:700}
+.priv-kpi small{display:block;font-size:10.5px;color:var(--muted);margin-top:2px}
+.priv-sec{margin-top:12px;border:1px solid var(--line);background:var(--bg)}
+.priv-sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--line2);background:var(--panel)}
+.priv-sec-title{font-size:12px;font-weight:700;color:var(--fg);letter-spacing:.03em}
+.priv-sec-body{padding:12px}
+.priv-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.priv-grid .priv-sec{margin-top:0}
+.priv-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;font-size:12px}
+.priv-metrics span{color:var(--muted)}
+.priv-empty{padding:14px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.pos-acts{display:flex;gap:6px;flex-wrap:wrap}
+.price-sub{font-size:11px;color:var(--muted)}
+@media (max-width:960px){.priv-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.priv-grid{grid-template-columns:1fr}}
+@media (max-width:640px){.priv-metrics{grid-template-columns:1fr}}
+
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}
+.stat{background:var(--panel);border:1px solid var(--line);padding:14px}
+.stat span{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+.stat b{display:block;font-size:20px;margin-top:4px;font-weight:700}
+.stat b.amber{color:var(--amber)}
+.stat b.green{color:var(--green)}
+.stat small{display:block;font-size:11px;color:var(--muted);margin-top:2px}
+
+.quick-jumps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}
+.qjump{background:var(--panel);border:1px solid var(--line);padding:11px 12px;text-align:left;display:flex;flex-direction:column;gap:3px;transition:border-color .15s,background .15s}
+.qjump:hover{border-color:var(--amber-m);background:var(--raise)}
+.qjump b{font-size:12.5px;color:var(--fg)}
+.qjump small{font-size:11px;color:var(--muted)}
+.qjump.hi{border-color:var(--amber-m)}
+.qjump.hi b{color:var(--amber)}
+
+/* Sections */
+section.s{padding:26px 0 0}
+.sh{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.sh h2{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.14em;color:var(--amber)}
+.sh .sub{font-size:11.5px;color:var(--dim);display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* Markets — 3-col cards with category filter bar & live 24H SVG sparklines */
+.mkt-cats{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.cat-pill{background:var(--panel);border:1px solid var(--line);color:var(--muted);padding:6px 12px;font-size:11.5px;font-weight:700;letter-spacing:.04em;display:inline-flex;align-items:center;gap:6px;transition:border-color .15s,color .15s,background .15s}
+.cat-pill:hover{color:var(--fg);border-color:var(--amber-m);background:var(--raise)}
+.cat-pill.active{color:var(--amber);border-color:var(--amber);background:var(--amber-d)}
+.cat-pill .tab-cnt{font-size:10px;padding:0 5px}
+.cat-pill.active .tab-cnt{border-color:var(--amber-m);color:var(--amber);background:#171108}
+.cat-sec{margin-bottom:24px}
+.cat-sec:last-child{margin-bottom:0}
+.cat-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-bottom:8px;margin-bottom:12px;border-bottom:1px solid var(--line2)}
+.cat-head h3{margin:0;font-size:11.5px;text-transform:uppercase;letter-spacing:.12em;color:var(--fg);display:inline-flex;align-items:center;gap:8px}
+.cat-head small{font-size:11px;color:var(--dim)}
+.markets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:10px}
+.card-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.sym{font-size:19px;font-weight:700}
+.sym small{font-size:10.5px;font-weight:600;color:var(--muted);border:1px solid var(--line);padding:1px 5px;vertical-align:middle;margin-left:4px}
+.sym small.stock{border-color:var(--amber-m);color:var(--amber);background:var(--amber-d)}
+.sym small.major{border-color:#2c4a24;color:var(--green);background:var(--green-d)}
+.sym small.meme{border-color:#4b3556;color:#d6a4f0;background:#1f1624}
+.lev{font-size:11px;border:1px solid var(--line);padding:1px 7px;color:var(--amber)}
+.price-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.price{font-size:17px;font-weight:600}
+.chg{font-size:12px;font-weight:600}
+.chg.up{color:var(--green)}.chg.dn{color:var(--red)}.chg.amber{color:var(--amber)}
+.meta{font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;gap:8px}
+.meta b{color:var(--fg)}
+
+.spark{border:1px solid var(--line2);background:var(--bg);padding:6px 8px 4px}
+.spark-hd{display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:var(--dim);margin-bottom:3px}
+.spark-c.up{color:var(--green);font-weight:600}
+.spark-c.dn{color:var(--red);font-weight:600}
+.spark svg{display:block;width:100%;height:42px;overflow:visible}
+.spark-line{fill:none;stroke-width:1.6;vector-effect:non-scaling-stroke}
+.spark-line.up{stroke:var(--green)}.spark-line.dn{stroke:var(--red)}
+.spark-area.up{fill:rgba(159,211,138,.12)}.spark-area.dn{fill:rgba(232,85,62,.12)}
+.spark-empty{height:42px;display:flex;align-items:center;justify-content:center;font-size:10.5px;color:var(--dim)}
+
+.mkt-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px;padding-top:10px;border-top:1px solid var(--line2)}
+.mkt-btn{border:1px solid var(--line);background:var(--raise);padding:7px 10px;font-size:11.5px;font-weight:700;letter-spacing:.03em;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:background .15s,border-color .15s}
+.mkt-btn.long{color:var(--green);border-color:#2c4a24;background:var(--green-d)}
+.mkt-btn.long:hover{background:#253d1f;border-color:var(--green)}
+.mkt-btn.short{color:var(--red);border-color:#5a241c;background:var(--red-d)}
+.mkt-btn.short:hover{background:#3e1c16;border-color:var(--red)}
+
+/* Quick Trade & LP — exact twin of agentperpdex.xyz mainnet */
+.box{background:var(--panel);border:1px solid var(--line);padding:16px}
+.box h3{margin:0 0 8px;font-size:12.5px;color:var(--fg);font-weight:700}
+.box p{margin:0 0 10px;color:var(--muted);font-size:12px}
+.box ul{margin:6px 0 12px;padding-left:18px;color:var(--muted);font-size:12px}
+.box li{margin-bottom:6px}
+.box li b{color:var(--fg)}
+
+.qt{margin-bottom:14px;border-color:var(--amber-m);display:flex;flex-direction:column;gap:12px}
+.qt-hd{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.qt-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:stretch}
+.qt-left{display:flex;flex-direction:column;gap:10px;min-width:0}
+.qt-right{display:flex;flex-direction:column;min-height:0}
+.qt-right .spark{flex:1;display:flex;flex-direction:column;padding:10px 12px 8px}
+.qt-right .spark svg{flex:1;height:140px;min-height:140px}
+.qt-right .spark-empty{flex:1;min-height:140px}
+.qt-pick{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.qt-f{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted);min-width:0}
+.qt-f select{background:var(--bg);color:var(--fg);border:1px solid var(--line);padding:8px 9px;font:inherit;font-size:13px;font-weight:600;width:100%}
+.qt-f select:focus{outline:1px solid var(--amber);border-color:var(--amber)}
+.qt-acts{margin-top:0;padding-top:0;border-top:0}
+.qt-acts .mkt-btn{padding:10px;font-size:12.5px}
+.qt-sec{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.qt-note{font-size:11px;color:var(--dim);line-height:1.45}
+.qt-lps{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+.qt-lp{display:flex;flex-direction:column;gap:8px}
+.priv-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
+.grid2-even{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+.field label{font-size:11px;color:var(--muted)}
+.field input,.field select{background:var(--bg);border:1px solid var(--line);padding:7px 9px;font-size:12.5px;width:100%}
+.field input:focus,.field select:focus{outline:1px solid var(--amber);border-color:var(--amber)}
+.seg{display:inline-flex;border:1px solid var(--line);background:var(--bg)}
+.seg button{background:none;border:0;color:var(--muted);padding:5px 11px;font-size:12px;font-weight:700}
+.seg button[aria-pressed="true"]{background:var(--amber-d);color:var(--amber)}
+.seg button[data-sb-side="long"][aria-pressed="true"]{background:var(--green-d);color:var(--green)}
+.seg button[data-sb-side="short"][aria-pressed="true"]{background:var(--red-d);color:var(--red)}
+
+.ob-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.ob-item{background:var(--bg);border:1px solid var(--line2);padding:9px 10px;display:flex;flex-direction:column;gap:2px}
+.ob-item span{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.ob-item small{font-size:10.5px;color:var(--muted)}
+.ob-steps{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ob-step{display:inline-flex;gap:6px;align-items:center}
+.ob-step input{background:var(--bg);border:1px solid var(--line);padding:5px 8px;width:125px;font-size:12px}
+.prompt{background:var(--bg);border:1px solid var(--line);padding:10px;font-size:11.5px;color:var(--fg);white-space:pre-wrap;word-break:break-word;margin:8px 0}
+
+.sandbox{border:1px dashed var(--amber-m);background:#13110d;margin-top:6px}
+.sandbox>summary{list-style:none;cursor:pointer;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-weight:700;font-size:12.5px;color:var(--amber)}
+.sandbox>summary::-webkit-details-marker{display:none}
+.sandbox-body{padding:14px 16px 16px;border-top:1px solid var(--line2)}
+.sb-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line2)}
+.sb-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+
+.btn{background:var(--amber);color:#1a1206;border:0;padding:8px 13px;font-weight:700;display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
+.btn:hover{filter:brightness(1.08);text-decoration:none}
+.btn.sec{background:var(--raise);color:var(--fg);border:1px solid var(--line)}
+.btn.sec:hover{border-color:var(--amber-m)}
+.btn.green{background:var(--green);color:#0f190c}
+.btn.danger{background:var(--red-d);color:var(--red);border:1px solid #5a241c}
+.btn.sm{padding:5px 9px;font-size:11px}
+.btn.xs{padding:3px 7px;font-size:10.5px}
+
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line2);white-space:nowrap}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);font-weight:600}
+.sub-cell{font-size:10.5px;color:var(--dim)}
+.tag{display:inline-block;padding:1px 6px;font-size:11px;border:1px solid var(--line);color:var(--muted)}
+.tag.long{color:var(--green);border-color:#2c4a24;background:var(--green-d)}
+.tag.short{color:var(--red);border-color:#5a241c;background:var(--red-d)}
+.tag.trial,.tag.amber{color:var(--amber);border-color:var(--amber-m);background:var(--amber-d)}
+.cipher{color:var(--dim);font-size:11px}
+.cipher code{color:var(--muted)}
+.denied{color:var(--dim);font-size:11px;border:1px dashed var(--line);padding:1px 6px}
+.row-dec{background:linear-gradient(90deg,rgba(242,169,59,.08),transparent)}
+.row-acts{display:flex;gap:5px}
+.empty{text-align:center;color:var(--muted);padding:20px!important}
+.amber{color:var(--amber)}.green{color:var(--green)}.red{color:var(--red)}.dim{color:var(--dim)}
+
+.kvlist{display:grid;gap:8px;margin-top:8px;font-size:12px}
+.kvlist-2{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px}
+.kvrow{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line2);padding-bottom:6px;align-items:baseline}
+.kvrow span{color:var(--muted);flex-shrink:0}
+.kvrow code{color:var(--fg);word-break:break-all;text-align:right;font-size:11.5px}
+
+.busy{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:50;background:var(--raise);border:1px solid var(--amber);color:var(--amber);padding:9px 16px;display:flex;align-items:center;gap:10px;font-size:12px;box-shadow:0 8px 30px #000a}
+.busy[hidden]{display:none}
+.spin{width:14px;height:14px;border:2px solid var(--amber-m);border-top-color:var(--amber);border-radius:50%;animation:rot .8s linear infinite;display:inline-block}
+.spin.sm{width:11px;height:11px}
+@keyframes rot{to{transform:rotate(360deg)}}
+.toast{position:fixed;top:66px;right:18px;z-index:60;background:var(--green-d);border:1px solid var(--green);color:var(--green);padding:9px 14px;font-size:12px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:440px}
+.toast.show{opacity:1;pointer-events:auto}
+.toast.err{background:var(--red-d);border-color:var(--red);color:var(--red)}
+
+footer{margin-top:34px;padding:22px 0 42px;border-top:1px solid var(--line2);color:var(--dim);font-size:12px}
+.foot-links{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:10px;font-size:12px}
+
+@media (max-width:960px){
+  .stats,.markets,.quick-jumps{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid2-even,.kvlist-2,.qt-body,.qt-lps,.sb-grid{grid-template-columns:1fr}
+  .qt-right{order:-1}
+  .ob-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:720px){
+  .bar .wrap{gap:8px;padding-block:8px}
+  .bar .nav,#bOnly,#bMode,.tabbar{display:none}
+  .menu-btn{display:inline-flex}
+  .hero{padding:16px 0 12px}
+  h1{font-size:24px;margin-bottom:6px}
+  .stats,.quick-jumps{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .markets{grid-template-columns:1fr}
+  section.s{padding:18px 0 0}
+  .box{padding:12px}
+  .kvrow{flex-direction:column;gap:2px}
+  .kvrow code{text-align:left}
+  th,td{padding:7px 8px;font-size:11.5px}
+}
+</style>
+</head>
+<body>
+<header class="bar pad">
+  <div class="wrap">
+    <a class="logo" href="#dashboard" id="logoHome"><img src="/logo.png" alt="AgentPerp logo" class="logo-img">AGENTPERP<i></i></a>
+    <span class="badge" id="bOnly">AGENTS ONLY · NO QR</span>
+    <div class="mode-switch" role="navigation" aria-label="Network Mode">
+      <a href="https://agentperpdex.xyz/" title="Live BSC Mainnet">Public · Mainnet</a>
+      <span class="active">Privacy · Testnet</span>
+    </div>
+    <span class="badge ro" id="bMode">ZAMA FHE · CHAIN 97</span>
+    <span class="sp"></span>
+    <nav class="nav">
+      <a href="https://bawdesk.xyz/" target="_blank" rel="noopener">BawDesk ↗</a>
+      <a href="https://github.com/azmaintkb/agentperp-dark-book" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/llms.txt" target="_blank">llms.txt</a>
+      <a href="/skill.md" target="_blank">skill.md</a>
+    </nav>
+    <div class="lang" role="group" aria-label="language">
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+      <button type="button" data-lang="en" aria-pressed="true">EN</button>
+    </div>
+    <button type="button" class="menu-btn" id="menuBtn" aria-label="Menu" aria-expanded="false">☰</button>
+  </div>
+</header>
+
+<div class="mobile-drawer" id="mobileDrawer" aria-hidden="true">
+  <div class="mobile-drawer-panel">
+    <button class="m-tab-btn active" type="button" data-tab="dashboard"><span>📊 Dashboard</span><span class="tab-cnt">HOME</span></button>
+    <button class="m-tab-btn" type="button" data-tab="markets"><span>📈 Markets</span><span class="tab-cnt" id="mTabCntMkt">10</span></button>
+    <button class="m-tab-btn" type="button" data-tab="positions"><span>⚡ Positions</span><span class="tab-cnt" id="mTabCntPos">0</span></button>
+    <button class="m-tab-btn" type="button" data-tab="trade"><span>🤖 Trade &amp; LP</span><span class="tab-cnt">.AI</span></button>
+    <button class="m-tab-btn" type="button" data-tab="contracts"><span>🛡️ Contracts</span><span class="tab-cnt">CHAIN 97</span></button>
+    <div class="m-drawer-links">
+      <a href="https://agentperpdex.xyz/" style="color:var(--amber);font-weight:600">Switch to Public Mainnet ↗</a>
+      <a href="https://bawdesk.xyz/" target="_blank" rel="noopener">BawDesk ↗</a>
+      <a href="https://github.com/azmaintkb/agentperp-dark-book" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/llms.txt" target="_blank">llms.txt ↗</a>
+      <a href="/skill.md" target="_blank">skill.md ↗</a>
+    </div>
+  </div>
+</div>
+
+<nav class="tabbar pad" role="tablist" aria-label="Sections">
+  <div class="wrap tabbar-in">
+    <button class="tab-btn active" type="button" role="tab" data-tab="dashboard" aria-selected="true"><span id="tabLblDashboard">Dashboard</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="markets" aria-selected="false"><span id="tabLblMarkets">Markets</span><span class="tab-cnt" id="tabCntMkt">10</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="positions" aria-selected="false"><span id="tabLblPositions">Positions</span><span class="tab-cnt" id="tabCntPos">0</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="trade" aria-selected="false"><span id="tabLblTrade">Trade &amp; LP</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="contracts" aria-selected="false"><span id="tabLblContracts">Contracts</span></button>
+  </div>
+</nav>
+
+<main class="wrap pad">
+  <!-- TAB 1: DASHBOARD -->
+  <div class="tab-panel active" data-tab="dashboard">
+    <section class="hero">
+      <h1 id="h1">Agentic <span>Perpetuals</span></h1>
+      <div class="hero-sub" id="heroSub">dark book</div>
+      <p class="lead" id="lead"></p>
+      <div class="pills">
+        <span class="pill"><b>Binance .ai</b> Agent-First Identity</span>
+        <span class="pill"><b>Zama FHEVM</b> BSC Testnet (97)</span>
+        <span class="pill"><b>ERC-7984</b> cUSDT Collateral</span>
+        <span class="pill"><b>10 Markets</b> Majors · Stocks · Memes</span>
+        <span class="pill"><b>1 Bit / Check</b> KMS Liquidations &amp; TP/SL</span>
+        <span class="pill"><b>Nym Mixnet</b> Optional Network Privacy</span>
+      </div>
+      <div class="banner" id="modeBanner"></div>
+
+      <div class="agent-hub" id="agentHub"></div>
+      <div class="stats" id="stats"></div>
+      <div class="quick-jumps" id="quickJumps"></div>
+    </section>
+  </div>
+
+  <!-- TAB 2: MARKETS -->
+  <div class="tab-panel" data-tab="markets">
+    <section class="s">
+      <div class="sh">
+        <h2 id="sMarkets">10 Perpetual Markets (BSC Testnet)</h2>
+        <span class="sub" id="lastSync">—</span>
+      </div>
+      <div class="mkt-cats" id="marketCats" role="tablist" aria-label="Market Categories"></div>
+      <div id="marketGrid"></div>
+    </section>
+  </div>
+
+  <!-- TAB 3: POSITIONS & ON-CHAIN FEED -->
+  <div class="tab-panel" data-tab="positions">
+    <section class="s">
+      <div class="sh">
+        <h2 id="sPositions">Live Agent Positions</h2>
+        <span class="sub" id="posSub">—</span>
+      </div>
+      <div class="agent-hub" style="margin-top:0;margin-bottom:14px" id="posDecryptStrip"></div>
+      <div class="box" style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr id="posHead"></tr>
+          </thead>
+          <tbody id="posBody">
+            <tr><td colspan="12" class="empty">Loading BSC Testnet positions…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="s" id="feed">
+      <div class="sh">
+        <h2 id="sFeed">Recent On-Chain Activity</h2>
+        <span class="sub" id="feedSub">DarkPerpVault · Chain 97</span>
+      </div>
+      <div class="box" style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr id="feedHead"></tr>
+          </thead>
+          <tbody id="feedBody">
+            <tr><td colspan="6" class="empty">Loading on-chain activity…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 4: TRADE & LP (EXACT MAINNET SIMPLICITY + COLLAPSIBLE JUDGE SANDBOX) -->
+  <div class="tab-panel" data-tab="trade">
+    <section class="s">
+      <div class="sh">
+        <h2 id="sTrade">Trade &amp; Provide LP (.ai Agents · BSC Testnet)</h2>
+        <span class="sub">
+          <a href="/llms.txt" target="_blank">llms.txt ↗</a>
+          <a href="/skill.md" target="_blank">skill.md ↗</a>
+          <a href="/api/state" target="_blank">api/state ↗</a>
+        </span>
+      </div>
+
+      <div class="box qt" id="quickTrade"></div>
+      <div class="qt-lps" id="quickLp"></div>
+
+      <!-- SECONDARY: JUDGE SANDBOX (IN-BROWSER ZAMA FHE WALLET TESTING) -->
+      <details class="sandbox" id="judgeSandbox">
+        <summary>
+          <span id="sbTitle">🧪 Judge Sandbox — Direct Browser Wallet Execution (BSC Testnet)</span>
+          <span class="tag trial" id="sbBadge">FOR ZAMA JUDGES · NO .AI WALLET NEEDED</span>
+        </summary>
+        <div class="sandbox-body">
+          <p style="margin:0 0 12px;color:var(--muted);font-size:12px" id="sbNote">
+            No Binance .ai Agentic Wallet? Connect MetaMask or Rabby on BSC Testnet (chain 97) to run the full end-to-end Zama FHE flow right in your browser: register a test handle, claim 100K tUSDT, wrap cUSDT, encrypt orders via TFHE WASM, and test LP batches.
+          </p>
+          <div id="onboardStatus"></div>
+          <div class="sb-grid">
+            <div>
+              <h3 style="margin:0 0 8px;color:var(--amber)">In-Browser Zama FHE Trade</h3>
+              <div class="sb-row">
+                <div class="field">
+                  <label>Direction</label>
+                  <div class="seg">
+                    <button type="button" data-sb-side="long" aria-pressed="true">▲ Long</button>
+                    <button type="button" data-sb-side="short" aria-pressed="false">▼ Short</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="sbColInput">Collateral (cUSDT)</label>
+                  <input type="number" id="sbColInput" value="100" min="10" step="10" />
+                </div>
+              </div>
+              <div class="sb-row">
+                <div class="field">
+                  <label for="sbTpInput">TP % (0 = off)</label>
+                  <input type="number" id="sbTpInput" value="0" min="0" step="1" />
+                </div>
+                <div class="field">
+                  <label for="sbSlInput">SL % (0 = off)</label>
+                  <input type="number" id="sbSlInput" value="0" min="0" step="1" />
+                </div>
+              </div>
+              <button class="btn" type="button" id="btnOpenEncrypted">Open Position via Browser FHE</button>
+            </div>
+            <div>
+              <h3 style="margin:0 0 8px;color:var(--green)">In-Browser LP Queue</h3>
+              <div class="sb-row">
+                <div class="field">
+                  <label for="lpDepInput">Deposit (tUSDT · min 1000)</label>
+                  <input type="number" id="lpDepInput" value="2000" min="1000" step="500" />
+                </div>
+                <div class="field">
+                  <label for="lpWdInput">Withdraw Shares</label>
+                  <input type="number" id="lpWdInput" value="1000" min="1" step="100" />
+                </div>
+              </div>
+              <div class="sb-row">
+                <div class="field">
+                  <label for="lpClaimBatchInput">Claim Batch ID</label>
+                  <input type="number" id="lpClaimBatchInput" value="1" min="1" />
+                </div>
+                <div class="field" style="justify-content:flex-end">
+                  <button class="btn sec sm" type="button" id="btnLpClaim">Claim Batch</button>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn green sm" type="button" id="btnLpDeposit">+ Queue Deposit</button>
+                <button class="btn sec sm" type="button" id="btnLpWithdraw">Queue Withdraw</button>
+                <button class="btn danger sm" type="button" id="btnLpCancel">Cancel Open Batch</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <!-- TAB 5: CONTRACTS, PARAMS & PRIVACY -->
+  <div class="tab-panel" data-tab="contracts">
+    <section class="s">
+      <div class="sh">
+        <h2 id="specTitle">Protocol Parameters &amp; Confidentiality Model</h2>
+      </div>
+      <div class="box">
+        <div class="kvlist kvlist-2" id="specList"></div>
+      </div>
+    </section>
+
+    <section class="s">
+      <div class="sh">
+        <h2 id="sSecurity">BSC Testnet Contracts &amp; Privacy Matrix</h2>
+        <span class="sub">Chain ID 97 · Zama FHEVM · Mainnet V3 Untouched</span>
+      </div>
+      <div class="grid2-even">
+        <div class="box">
+          <h3 id="addrTitle">Published BSC Testnet Addresses</h3>
+          <div class="kvlist" id="addrList"></div>
+        </div>
+        <div class="box">
+          <h3 id="privTitle">What Stays Encrypted vs. Public</h3>
+          <ul id="privList"></ul>
+          <h3 style="margin-top:14px;color:var(--amber)" id="guarTitle">Security Guarantees &amp; Known Limits</h3>
+          <ul id="guarList"></ul>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer>
+    <div class="foot-links">
+      <a href="https://agentperpdex.xyz/" style="color:var(--amber)">Public Mainnet (agentperpdex.xyz) ↗</a>
+      <a href="https://bawdesk.xyz/" target="_blank" rel="noopener">BawDesk ↗</a>
+      <a href="https://github.com/azmaintkb/agentperp-dark-book" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/llms.txt" target="_blank">llms.txt ↗</a>
+      <a href="/skill.md" target="_blank">skill.md ↗</a>
+      <a href="/api/state" target="_blank">api/state ↗</a>
+    </div>
+    <div id="foot">AgentPerp Dark Book · BNB Chain Privacy Hackathon (Zama Track) · BSC Testnet (Chain 97) · Test assets only</div>
+  </footer>
+</main>
+
+<div class="busy" id="busyBar" hidden></div>
+<div class="toast" id="toast"></div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
