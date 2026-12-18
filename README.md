@@ -20,12 +20,31 @@ shows the same engine already running on BSC mainnet.
 >   - `MirrorPriceOracle`: [`0xee7f1415e96fadb8beefd6b692a280eb828494df`](https://testnet.bscscan.com/address/0xee7f1415e96fadb8beefd6b692a280eb828494df)
 >   - `TestUSDT (100K Faucet)`: [`0x610c882846f90b7ff7526e59b47da4576e66145d`](https://testnet.bscscan.com/address/0x610c882846f90b7ff7526e59b47da4576e66145d)
 >   - `TestAgentRegistry`: [`0x180cb3a72f8645aec562f6e386b0808ab7628474`](https://testnet.bscscan.com/address/0x180cb3a72f8645aec562f6e386b0808ab7628474)
-> - **Verified Live Trade (`#1`, `BTC`, agent `dark-deployer`):**
+> - **Verified Live Open Position (`#1`, `BTC`, agent `dark-deployer`):**
 >   - Open tx (Block `#149159822`): [`0x63e13c3e…1a446eb`](https://testnet.bscscan.com/tx/0x63e13c3ea35e01d6a87191093d5e40b984ad320c6f2bd30ce8a8ead341a446eb)
 >   - Encrypted TP/SL tx (Block `#149159869`): [`0x5fbe5bbf…703fffb`](https://testnet.bscscan.com/tx/0x5fbe5bbf19b73d6a341027a78f2cefffaf5dfe27cb7bcb0be267852e8703fffb)
 >   - **Public chain view (`getPosition(1)`):** `marketId=5 (BTC)`, `entryPrice=$44,849.35`, `isLong=0x0a4e9408…610000`, `size=0x6da86307…610500`, `collateral=0x2ff6d292…610500`, `tpPpm=0xa609ae3f…610500`, `slPpm=0xdd45a047…610500`
->   - **Owner Zama KMS view (`AGENT_CMD=show POSITION=1`):** `OPEN LONG · size 300.00 cUSDT · margin 99.46 cUSDT (after 0.54 cUSDT open fee) · TP +8% / SL -4% · remaining balance 9,900 cUSDT`
+>   - **Owner Zama KMS view (`AGENT_CMD=show POSITION=1`):** `OPEN LONG · size 300.00 cUSDT · margin 99.46 cUSDT (after 0.54 cUSDT open fee) · TP +8% / SL -4%`
+> - **Verified Full-Loop Keeper TP/SL Close (`#12`, `BTC`, live mainnet TWAP tick + Zama KMS proof):**
+>   - **1. Open Position** (Block `#149235613`, entry `$45,472.53` mirrored via [`0xc613b6c1…010e0`](https://testnet.bscscan.com/tx/0xc613b6c15483784a671fada5bc5f14072a8425a47e39cf6cdfcfb5d7527010e0)): [`0xe54a41ac…406c5e0`](https://testnet.bscscan.com/tx/0xe54a41acb0f87e25a956bfd5bf376885e8e66816051e314efb8075849406c5e0)
+>   - **2. Set Encrypted TP/SL** (Block `#149235663`): [`0x13298f13…8926a29`](https://testnet.bscscan.com/tx/0x13298f13f5bb5981c6feb0858e489178b4c38ab7527d1a9b0c317ba658926a29)
+>   - **3. Blind Keeper `requestTriggerCheck(12)`** (Block `#149235771`, after live mainnet BTC TWAP moved `+400 ppm` to `$45,490.73` via [`0xd52edba1…f50ba6`](https://testnet.bscscan.com/tx/0xd52edba124baf42a48b5c17a5a1e9ce2c44e7efb9ede0d26ea82e0fc31f50ba6)): [`0x4761eff5…6854dd9a`](https://testnet.bscscan.com/tx/0x4761eff5cff9ae7075dfd7afbb9d91c5aeffb7b9225fcab37485d1d66854dd9a) → emits 1-bit `ebool` handle `0x63e533fd…610000`
+>   - **4. Zama Gateway KMS Proof (`521 B`, `triggered=true`) + `finalizeTrigger(12, true, proof)`** (Block `#149235785`, on-chain `FHE.checkSignatures` + encrypted `cUSDT` settlement): [`0xf6419ac3…bebe5f85`](https://testnet.bscscan.com/tx/0xf6419ac30c4cd8aa6182d8e52968b8ea8bc928aae76e64a98e1009c5bebe5f85)
 > - **Privacy claim (honest scope):** **Position fields (direction, size, collateral, leverage, TP/SL, per-side OI) are encrypted on-chain with Zama FHEVM.** Oracle prices and hourly epoch LP NAV remain public (see **Quiet-Market NAV Exception** below). Live mainnet `agentperpdex.xyz` and real `$AGC` funds are completely untouched.
+
+### Side-by-Side Proof: Public Chain View vs. Owner Zama KMS View (Position `#12`)
+
+| Field | What an Outsider Sees On-Chain (`getPosition(12)` / BscScan) | What the Owner Decrypts via Zama KMS (`dark-deployer`) |
+| --- | --- | --- |
+| Status & Market | `CLOSED` (`isOpen=false`) · `BTC` (`marketId=5`) | `CLOSED` via keeper `finalizeTrigger` · `BTC` |
+| Entry / Exit TWAP | `$45,472.53` → `$45,490.73` (`+400 ppm` live mainnet tick) | `$45,472.53` → `$45,490.73` |
+| Side | Ciphertext `0x47a646fd…610000` (`ebool`) | `LONG` (`2×` leverage) |
+| Notional Size | Ciphertext `0x7276c356…610500` (`euint64`) | `200.000000 cUSDT` |
+| Net Collateral | Ciphertext `0x09a0f512…610500` (`euint64`) | `98.760000 cUSDT` (`100.00` gross minus `1.24` open fee + spread) |
+| TP / SL Levels | Ciphertexts `0xfbb6c836…610500` / `0x6f8b8aef…610500` | `5 ppm` TP / `5 ppm` SL (relative % moves) |
+| Keeper Check Reveal | **1 bit only:** `0x63e533fd…610000` → `true` (`521 B` KMS proof; hides TP vs SL, side, size) | Confirmed TP hit (`+400 ppm >= 5 ppm`) |
+| Wallet Balance & Payout | ERC-7984 encrypted handles only (no plaintext transfer amount) | `9,900.00` → `9,800.00` (open) → **`9,897.700000 cUSDT`** (`97.70` payout, `-2.30` net incl. open/close fees + spread) |
+| Quiet-Market Caveat | Next epoch NAV snapshot (if this is the lone close after quiet-epoch delay) can bound net pool delta | Explicitly disclosed — NAV snapshots batch closes and delay up to 6 epochs when fewer than 3 closes occur |
 
 ## What is encrypted, and who can decrypt it
 
