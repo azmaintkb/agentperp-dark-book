@@ -475,7 +475,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     await publishNav();
   });
 
-  void it('returns an expired NAV request escrow to the pool and snapshots the batch again', async function () {
+  void it('reopens an expired NAV request with the same handle instead of snapshotting again', async function () {
     await (
       await lpVault()
     ).write.requestWithdrawLP([1_000_000n], {
@@ -483,17 +483,18 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     });
     await networkHelpers.time.increase(EPOCH);
     await vault.write.requestNavSnapshot();
-    const stale = await fhevm.helpers.decryptPublicUint128WithSignatures({
-      euint128: (await vault.read.pendingNavHandle()) as Hex,
-    });
+    const handle = (await vault.read.pendingNavHandle()) as Hex;
+    const stale = await fhevm.helpers.decryptPublicUint128WithSignatures({ euint128: handle });
     await assert.rejects(vault.write.requestNavSnapshot()); // proof window still open
     await networkHelpers.time.increase(601);
     await assert.rejects(
       vault.write.finalizeNavSnapshot([stale.clearValue, stale.checkSignaturesArgs.decryptionProof]),
     );
-    const { pool, fill } = await publishNav(); // same batch, escrow returned first
-    assert.equal(pool, 5_000_000n);
-    assert.equal(fill, 1_000_000n);
+    await vault.write.requestNavSnapshot(); // reopens the window, same handle: no second value in this epoch
+    assert.equal(await vault.read.pendingNavHandle(), handle);
+    await vault.write.finalizeNavSnapshot([stale.clearValue, stale.checkSignaturesArgs.decryptionProof]);
+    assert.equal(stale.clearValue >> 64n, 5_000_000n);
+    assert.equal(stale.clearValue & ((1n << 64n) - 1n), 1_000_000n);
     await (await lpVault()).write.claimLp([2n, lp.account.address]);
     assert.equal(await tokenBalance(lp), 1_000_000n);
     assert.equal(await vault.read.lastNav(), 4_000_000n);
@@ -545,7 +546,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     const kAfterLiq = await pc.getBalance({ address: keeper.account.address });
     assert.equal(kAfterLiq - kBeforeLiq + liqRec.gasUsed * liqRec.effectiveGasPrice, fee);
 
-    // 3. TP/SL execution pays 100% of position's execFee in BNB directly to the keeper
+    // 3. TP/SL execution pays 50% of the position's execFee to the keeper, 50% to the NAV batch (review S-2)
     await pushPrice(PRICE);
     const tpPos = await open(alice, true, 100_000n, 2);
     const encTp = await fhevm.client.encryptValues({
@@ -574,11 +575,11 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     const tpTx = await vKeeper.write.finalizeTrigger([tpPos.id, true, tpDec.checkSignaturesArgs.decryptionProof]);
     const tpRec = await pc.waitForTransactionReceipt({ hash: tpTx });
     const kAfterTp = await pc.getBalance({ address: keeper.account.address });
-    assert.equal(kAfterTp - kBeforeTp + tpRec.gasUsed * tpRec.effectiveGasPrice, fee);
+    assert.equal(kAfterTp - kBeforeTp + tpRec.gasUsed * tpRec.effectiveGasPrice, fee / 2n);
 
     // 4. LP requests fund their own batch; batch 3 stays isolated when batch 2 settles and pays keeper
     await (await lpVault()).write.requestWithdrawLP([1_000n], { value: fee });
-    assert.equal((await vault.read.lpBatch([2n])).keeperFee, half + fee);
+    assert.equal((await vault.read.lpBatch([2n])).keeperFee, half + half + fee);
     await networkHelpers.time.increase(EPOCH);
     await vKeeper.write.requestNavSnapshot(); // closes batch 2, opens batch 3
     await (await lpVault()).write.requestWithdrawLP([1_000n], { value: fee }); // enters batch 3
@@ -592,7 +593,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
     ]);
     const navRec = await pc.waitForTransactionReceipt({ hash: navTx });
     const kAfterNav = await pc.getBalance({ address: keeper.account.address });
-    assert.equal(kAfterNav - kBeforeNav + navRec.gasUsed * navRec.effectiveGasPrice, half + fee);
+    assert.equal(kAfterNav - kBeforeNav + navRec.gasUsed * navRec.effectiveGasPrice, half + half + fee);
     assert.equal((await vault.read.lpBatch([2n])).keeperFee, 0n);
     assert.equal((await vault.read.lpBatch([3n])).keeperFee, fee);
     assert.equal(await pc.getBalance({ address: vault.address }), fee); // only batch 3 remains, zero trapped BNB
