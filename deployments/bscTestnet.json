@@ -1,14 +1,14 @@
 {
   "network": "bscTestnet",
   "chainId": 97,
-  "deployedAt": "2026-12-18T04:11:59.486Z",
+  "deployedAt": "2026-12-18T08:08:20.820Z",
   "owner": "0xD8339bBBB026AE554642d5a95969819474d4450b",
   "contracts": {
     "asset": "0x610c882846F90b7FF7526e59b47dA4576e66145d",
     "registry": "0x180cB3a72F8645aeC562F6e386b0808ab7628474",
     "oracle": "0xee7F1415E96FadB8BeEFd6B692a280eb828494DF",
-    "cToken": "0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12",
-    "vault": "0x0c54b57b53ad303ab440fc3e20f5797800b9152f"
+    "cToken": "0x84d831193fc634fcb482c41aa9ab6c78f8149698",
+    "vault": "0x90a1ca88564bd058e38922cf2b593f95076fa219"
   },
   "markets": [
     {

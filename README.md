@@ -13,12 +13,17 @@ shows the same engine already running on BSC mainnet.
 
 > **Status (BSC Testnet, chainId 97 — Hackathon Demo Only, Not Audited for Mainnet Real Funds):**
 > - **Live Web App:** [https://dark.agentperpdex.xyz/](https://dark.agentperpdex.xyz/) (linked from [agentperpdex.xyz](https://agentperpdex.xyz/) via the topbar `Public · Mainnet | Privacy · Testnet` switch)
-> - **Deployed BSC Testnet Contracts ([`deployments/bscTestnet.json`](deployments/bscTestnet.json), 10 Markets):**
->   - `DarkPerpVault`: [`0x0c54b57b53ad303ab440fc3e20f5797800b9152f`](https://testnet.bscscan.com/address/0x0c54b57b53ad303ab440fc3e20f5797800b9152f)
->   - `ConfidentialUSDT (cUSDT)`: [`0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12`](https://testnet.bscscan.com/address/0xa3d3a7e2bbf132ecdd49cab48eb6c492c245aa12)
+> - **Verified Patched BSC Testnet Contracts ([`deployments/bscTestnet.json`](deployments/bscTestnet.json), 10 Markets, `24,496 B`, `0` non-immutable bytecode diffs vs. `main`):**
+>   - `DarkPerpVault`: [`0x90a1ca88564bd058e38922cf2b593f95076fa219`](https://testnet.bscscan.com/address/0x90a1ca88564bd058e38922cf2b593f95076fa219) ([Sourcify `exact_match`](https://repo.sourcify.dev/97/0x90a1ca88564bd058e38922cf2b593f95076fa219))
+>   - `ConfidentialUSDT (cUSDT)`: [`0x84d831193fc634fcb482c41aa9ab6c78f8149698`](https://testnet.bscscan.com/address/0x84d831193fc634fcb482c41aa9ab6c78f8149698) ([Sourcify `exact_match`](https://repo.sourcify.dev/97/0x84d831193fc634fcb482c41aa9ab6c78f8149698))
 >   - `MirrorPriceOracle`: [`0xee7f1415e96fadb8beefd6b692a280eb828494df`](https://testnet.bscscan.com/address/0xee7f1415e96fadb8beefd6b692a280eb828494df)
 >   - `TestUSDT (100K Faucet)`: [`0x610c882846f90b7ff7526e59b47da4576e66145d`](https://testnet.bscscan.com/address/0x610c882846f90b7ff7526e59b47da4576e66145d)
 >   - `TestAgentRegistry`: [`0x180cb3a72f8645aec562f6e386b0808ab7628474`](https://testnet.bscscan.com/address/0x180cb3a72f8645aec562f6e386b0808ab7628474)
+> - **Verified Live Trade (`#1`, `BTC`, agent `dark-deployer`):**
+>   - Open tx (Block `#149159822`): [`0x63e13c3e…1a446eb`](https://testnet.bscscan.com/tx/0x63e13c3ea35e01d6a87191093d5e40b984ad320c6f2bd30ce8a8ead341a446eb)
+>   - Encrypted TP/SL tx (Block `#149159869`): [`0x5fbe5bbf…703fffb`](https://testnet.bscscan.com/tx/0x5fbe5bbf19b73d6a341027a78f2cefffaf5dfe27cb7bcb0be267852e8703fffb)
+>   - **Public chain view (`getPosition(1)`):** `marketId=5 (BTC)`, `entryPrice=$44,849.35`, `isLong=0x0a4e9408…610000`, `size=0x6da86307…610500`, `collateral=0x2ff6d292…610500`, `tpPpm=0xa609ae3f…610500`, `slPpm=0xdd45a047…610500`
+>   - **Owner Zama KMS view (`AGENT_CMD=show POSITION=1`):** `OPEN LONG · size 300.00 cUSDT · margin 99.46 cUSDT (after 0.54 cUSDT open fee) · TP +8% / SL -4% · remaining balance 9,900 cUSDT`
 > - **Privacy claim (honest scope):** **Position fields (direction, size, collateral, leverage, TP/SL, per-side OI) are encrypted on-chain with Zama FHEVM.** Oracle prices and hourly epoch LP NAV remain public (see **Quiet-Market NAV Exception** below). Live mainnet `agentperpdex.xyz` and real `$AGC` funds are completely untouched.
 
 ## What is encrypted, and who can decrypt it
