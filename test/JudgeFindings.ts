@@ -70,6 +70,10 @@ void describe('Judge review 2026-12-18 (S-1, S-2)', async function () {
     return dec.clearValue >> 64n;
   }
   beforeEach(async function () {
+    // Start every test just after an hourly NAV epoch boundary, so epoch-gate assertions don't depend on the
+    // wall-clock minute the suite starts at (or on how much time earlier tests advanced).
+    const now = await networkHelpers.time.latest();
+    await networkHelpers.time.increaseTo(Math.ceil((now + 1) / 3_600) * 3_600 + 60);
     usdt = await viem.deployContract('TestUSDT');
     registry = await viem.deployContract('TestAgentRegistry');
     oracle = await viem.deployContract('MirrorPriceOracle', [owner.account.address]);
@@ -157,11 +161,7 @@ void describe('Judge review 2026-12-18 (S-1, S-2)', async function () {
     await vault.write.finalizeNavSnapshot([d0.clearValue, d0.checkSignaturesArgs.decryptionProof]);
     assert.equal(await vault.read.lastNav(), d0.clearValue >> 64n);
     assert.equal(await vault.read.tradesSinceSnapshot(), 1n); // the lone close waits for the next epoch's gate
-    // No snapshot can isolate the lone close: same epoch -> EpochNotOver, next epoch -> NotEnoughActivity (which one
-    // depends on where the test's wall-clock start falls inside the hour).
-    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) =>
-      /EpochNotOver|NotEnoughActivity/.test(e.message),
-    );
+    await assert.rejects(vault.write.requestNavSnapshot(), (e: Error) => e.message.includes('EpochNotOver'));
   });
 
   void it('LIQ FRESHNESS FIXED: liquidation proof fails if TWAP recovers >0.5% or exceeds 2m TTL', async function () {
