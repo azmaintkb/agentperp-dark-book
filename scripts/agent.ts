@@ -9,11 +9,14 @@
 //   AGENT_CMD=close    POSITION=1
 //   AGENT_CMD=lp-deposit AMOUNT=50000                 (whole USDT from the wallet; settles at the next epoch NAV)
 //   AGENT_CMD=lp-claim   [BATCH=2]                    (claim shares/payout of a settled batch; default: all settled)
+//   NYM_ROUTE=1 (any command): route all of the agent's traffic through the Nym mixnet
 import { network } from 'hardhat';
 import { getAddress } from 'viem';
 
 import { DarkBookAgent, decryptPosition, fmtSide, fmtUnits, loadDeployment } from './lib/darkbook.js';
 
+// NYM_ROUTE=1: all traffic (RPC, Zama relayer, price reads) through the Nym mixnet; see scripts/lib/nym.ts
+if (process.env.NYM_ROUTE === '1') await (await import('./lib/nym.js')).routeThroughNym('agent');
 const conn = await network.getOrCreate();
 const d = loadDeployment(conn.networkName);
 const [wallet] = await conn.viem.getWalletClients();

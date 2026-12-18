@@ -12,9 +12,13 @@ token. It is a separate product from the live, AGC-margined [agentperpdex.xyz](h
 shows the same engine already running on BSC mainnet.
 
 > **Status:** live on **BSC testnet** (chain 97) with 10 markets, a 50,000 test-USDT LP pool and a keeper run by the
-> team. 46 tests pass. Not audited and not on mainnet yet. Built for the
+> team. 48 tests pass. Not audited and not on mainnet yet. Built for the
 > [BNB Privacy Hackathon](https://www.hackquest.io/hackathons/BNB-Privacy-Hackathon), Zama track
 > ("Confidential Onchain Finance").
+>
+> **Live web app:** [dark.agentperpdex.xyz](https://dark.agentperpdex.xyz/) (also reachable from
+> [agentperpdex.xyz](https://agentperpdex.xyz/) with the topbar `Public · Mainnet | Privacy · Testnet` switch). The
+> mainnet agentperpdex.xyz and real `$AGC` funds are untouched by this project.
 
 ## Live on BSC testnet
 
@@ -142,20 +146,20 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
 FHE hides the values, but the _events_ around a position are public. This is everything we know an observer can
 learn, from the 2026-12-15 and 2026-12-18 reviews:
 
-| Leak                                                                                                                                            | Who learns it          | Status                                                     |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ---------------------------------------------------------- |
-| Agent address, market, open/close time, entry price, whether TP/SL is set                                                                       | everyone               | by design                                                  |
-| **A liquidation reveals the side** (the price fell from entry → it was a long) and roughly the leverage (move to liquidation ≈ 1/leverage − 5%) | everyone               | open (S-3); batching liquidations per epoch would blunt it |
-| Liquidation checks are free and permissionless: repeated checks at different prices give 1 bit each and can bracket side and leverage over time | anyone who pays gas    | open (S-4); a per-check fee or rate limit is planned       |
-| A pending liquidation check blocks `addCollateral`, so someone re-requesting checks can stop a top-up                                           | targeted trader        | open (S-4)                                                 |
-| Timing of `addCollateral` (a top-up right after an adverse move hints at the side)                                                              | everyone               | open (S-6); top up before moves, not after                 |
-| A liquidation finalizes on the verdict at request time, up to 10 minutes later, even if the price recovered                                     | liquidated trader      | open (S-7)                                                 |
-| A fee-flush day with exactly one trade lets the fee recipient compute its size                                                                  | fee recipient (owner)  | open (S-5); needs a minimum trade count per flush          |
-| A padded epoch (attacker's own empty orders + one victim close) reveals the victim's close in the NAV                                           | an attacker paying BNB | residual of H-3; costs half the exec fee per padding trade |
-| On a quiet book a lone close is published after 6 epochs                                                                                        | everyone               | residual (R-3), the price of live LP flows                 |
-| OI-cap probing with own orders shows which side is crowded when the cap is tight                                                                | an agent               | open (M-5); keep caps far above max size                   |
-| LP exit fills show which factor-of-2 bracket free liquidity is in, at most hourly                                                               | everyone               | by design (R-1)                                            |
-| Wrapping public USDT into cUSDT shows the amount; who funded the agent wallet is public                                                         | everyone               | out of scope (wrap once, trade many times)                 |
+| Leak                                                                                                                                            | Who learns it          | Status                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------ |
+| Agent address, market, open/close time, entry price, whether TP/SL is set                                                                       | everyone               | by design                                                                            |
+| **A liquidation reveals the side** (the price fell from entry → it was a long) and roughly the leverage (move to liquidation ≈ 1/leverage − 5%) | everyone               | open (S-3); batching liquidations per epoch would blunt it                           |
+| Liquidation checks are free and permissionless: repeated checks at different prices give 1 bit each and can bracket side and leverage over time | anyone who pays gas    | open (S-4); a per-check fee or rate limit is planned                                 |
+| A pending liquidation check blocks `addCollateral`, so someone re-requesting checks can stop a top-up                                           | targeted trader        | open (S-4)                                                                           |
+| Timing of `addCollateral` (a top-up right after an adverse move hints at the side)                                                              | everyone               | open (S-6); top up before moves, not after                                           |
+| A liquidation finalizes on the verdict at request time, even if the price recovered meanwhile                                                   | liquidated trader      | fixed on `main` (2-minute TTL, 0.5% drift check, S-7); not in the deployed vault yet |
+| A fee-flush day with exactly one trade lets the fee recipient compute its size                                                                  | fee recipient (owner)  | open (S-5); needs a minimum trade count per flush                                    |
+| A padded epoch (attacker's own empty orders + one victim close) reveals the victim's close in the NAV                                           | an attacker paying BNB | residual of H-3; costs half the exec fee per padding trade                           |
+| On a quiet book a lone close is published after 6 epochs                                                                                        | everyone               | residual (R-3), the price of live LP flows                                           |
+| OI-cap probing with own orders shows which side is crowded when the cap is tight                                                                | an agent               | open (M-5); keep caps far above max size                                             |
+| LP exit fills show which factor-of-2 bracket free liquidity is in, at most hourly                                                               | everyone               | by design (R-1)                                                                      |
+| Wrapping public USDT into cUSDT shows the amount; who funded the agent wallet is public                                                         | everyone               | out of scope (wrap once, trade many times)                                           |
 
 ## Threat model and known limits
 
@@ -185,7 +189,11 @@ learn, from the 2026-12-15 and 2026-12-18 reviews:
   would have published reserved max profit outright.
 - **OI-cap probing (M-5, open)**: an agent can probe the encrypted per-side OI cap with its own orders and learn
   which side is crowded in a market with a tight cap. Keep `maxOiPerSide` well above `maxSize`.
-- **Liveness**: checks and NAV snapshots are two-step (request, then finalize with a KMS proof within 10 minutes).
+- **LP share supply invariant**: `claimLp` reconciles minted and burned shares against the batch's remaining totals
+  so `sum(lpShares)` equals `totalLpShares` exactly across multi-LP partial-fill batches.
+- **Liveness and liquidation freshness**: TP/SL checks and NAV snapshots finalize with a KMS proof within 10 minutes;
+  liquidation checks use a tighter **2-minute TTL** and reject stale proofs if the oracle TWAP moves more than
+  **0.5%** (`LIQ_PRICE_DRIFT_PPM = 5_000`, symmetric so direction stays hidden) while the proof is in flight.
   Each check kind has its own slot and a valid pending check can't be re-requested, so nobody can reset the
   keeper's proof window. Collateral can't be topped up while a liquidation check is pending (top up before it
   instead). Changing TP/SL cancels only a pending TP/SL check, and TP/SL checks respect the 60s minimum hold and
@@ -218,13 +226,14 @@ learn, from the 2026-12-15 and 2026-12-18 reviews:
 the Nym mixnet with `mixFetch`, records every outbound flow, and in strict mode blocks clearnet `http/https`
 requests that would bypass the router. `nym/report.mjs` produces the routing report (flow inventory, echo-IP
 comparison, bypass checks, latency with and without the mixnet). It needs a normal internet connection.
-Routing the agent and keeper scripts end to end through the mixnet is work in progress (not on `main` yet).
+Set `NYM_ROUTE=1` on the agent or keeper scripts to send all of their traffic (RPC, Zama relayer, price reads)
+through the mixnet (`scripts/lib/nym.ts`).
 
 ## Run it
 
 ```bash
 npm install
-npm test                 # 46 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
+npm test                 # 48 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
 npm run demo             # 3 agents, liquidation, TP, NAV in USDT; writes web-preview/demo-snapshot.json
 npm run preview          # http://localhost:8765, the Dark Book page on the demo data
 npm run nym:report       # Nym routing report (needs internet)

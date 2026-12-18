@@ -85,7 +85,14 @@ async function routedFetch(input, init) {
       entry.route = 'nym-infra';
       res = await state.clearFetch(input, init);
     } else {
-      res = await state.mixFetch(input instanceof Request ? input.url : url.href, init);
+      let mixInit = init;
+      if (input instanceof Request) {
+        const hdrs = Object.fromEntries(input.headers.entries());
+        const body =
+          input.method !== 'GET' && input.method !== 'HEAD' ? await input.clone().arrayBuffer() : undefined;
+        mixInit = { method: input.method, headers: hdrs, ...(body !== undefined ? { body } : {}), ...(init ?? {}) };
+      }
+      res = await state.mixFetch(input instanceof Request ? input.url : url.href, mixInit);
     }
     entry.ok = res.ok;
     return res;

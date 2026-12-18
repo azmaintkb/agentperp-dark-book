@@ -611,7 +611,7 @@ void describe('DarkPerpVault (Dark Book)', async function () {
       (await as('DarkPerpVault', vault.address, bob)).write.openPosition([0n, h[0], h[1], h[2], inputProof], {
         value: fee,
       }),
-      (err: Error) => err.message.includes(toFunctionSelector('NotAgent()')),
+      (err: Error) => err.message.includes('NotAgent') || err.message.includes(toFunctionSelector('NotAgent()')),
     );
   });
 
