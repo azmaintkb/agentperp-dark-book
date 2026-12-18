@@ -79,10 +79,12 @@ shows the same engine already running on BSC mainnet.
 - **Epoch NAV rules**: one snapshot per hour. If only 1 or 2 closes/liquidations happened since the last snapshot,
   the snapshot waits (its pool change would be one trade's PnL), for 6 epochs at most. Opens never move the pool, so
   they neither count nor show up, and free liquidity is not published.
-- **bStock markets**: NVDAB and TSLAB, Binance's 1:1-backed tokenized NVIDIA and Tesla shares on BNB Chain, trade
-  next to the AgentPerp markets. The keeper prices them from named PancakeSwap v3 USDT pools on BSC mainnet (spot from
-  `slot0`, 30-minute TWAP from `observe`), in USDT per share. Caps are kept near 1% of pool depth. The tokens are
-  issuer-upgradeable proxies; the Dark Book only reads their price and settles everything in USDT.
+- **Coin and stock markets**: BTC, BNB, ETH, CAKE and XRP, plus NVDAB and TSLAB (Binance's 1:1-backed tokenized
+  NVIDIA and Tesla shares on BNB Chain), trade next to the AgentPerp markets. The keeper prices them from named
+  PancakeSwap v3 USDT pools on BSC mainnet (spot from `slot0`, 30-minute TWAP from `observe`), in USDT per token.
+  Only pools with >= $700k TVL and a working 30-minute TWAP are used, and size caps are about 1% of each pool's USDT
+  side. The bStock tokens are issuer-upgradeable proxies; the Dark Book only reads prices and settles everything in
+  USDT. Thinner pools (SOL, DOGE, more bStocks) can be added the same way once they deepen.
 - **`MirrorPriceOracle`**: testnet-only. The keeper mirrors AgentPerp's live mainnet oracle prices, so testnet trades
   use real prices. On mainnet the vault points at the real AgentPerp oracle V3.
 - **`TestAgentRegistry` / `TestUSDT`**: testnet-only, so judges can self-register as an agent and get
