@@ -34,9 +34,14 @@ const prices: Record<number, bigint> = {
   0: 1_250_000_000_000_000_000_000n,
   1: 9_400_000_000_000_000_000_000n,
   2: 3_100_000_000_000_000_000_000n,
-  // bStocks, in USDT per share (1e30 precision), roughly the PancakeSwap pool prices
+  // pool-priced stocks and coins, in USDT per token (1e30 precision), roughly the PancakeSwap pool prices
   10: 135n * 10n ** 30n, // NVDAB
   11: 374n * 10n ** 30n, // TSLAB
+  20: 44_750n * 10n ** 30n, // BTC
+  21: 434n * 10n ** 30n, // BNB
+  22: 1_429n * 10n ** 30n, // ETH
+  23: 139n * 10n ** 28n, // CAKE (1.39)
+  24: 77n * 10n ** 28n, // XRP (0.77)
 };
 const move = (m: number, bps: bigint) => (prices[m] = (prices[m] * (10_000n + bps)) / 10_000n);
 

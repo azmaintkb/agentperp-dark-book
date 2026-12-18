@@ -11,7 +11,7 @@
 //   NYM_ROUTE=1              route this process's HTTP traffic through the Nym mixnet (see nym/)
 import { network } from 'hardhat';
 
-import { combinedSource, pancakeSource } from './lib/bstocks.js';
+import { combinedSource, pancakeSource } from './lib/pools.js';
 import { DarkBookKeeper, MAINNET_ORACLE_V3, loadDeployment, mainnetOracleSource } from './lib/darkbook.js';
 
 const conn = await network.getOrCreate();
@@ -19,7 +19,7 @@ const d = loadDeployment(conn.networkName);
 const [wallet] = await conn.viem.getWalletClients();
 
 const isMainnet = d.chainId === 56;
-// Testnet/local: AgentPerp markets mirror the mainnet oracle; bStock markets read their PancakeSwap pools.
+// Testnet/local: AgentPerp markets mirror the mainnet oracle; coin and stock markets read their PancakeSwap pools.
 const mirror =
   !isMainnet && process.env.MAINNET_RPC_URL
     ? combinedSource(

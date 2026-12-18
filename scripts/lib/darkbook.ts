@@ -7,7 +7,7 @@ import path from 'node:path';
 import type { NetworkConnection } from 'hardhat/types/network';
 import { getAddress, type Address, type Hex } from 'viem';
 
-import { BSTOCK_MARKETS } from './bstocks.js';
+import { POOL_MARKETS } from './pools.js';
 import { encryptInputs, publicDecrypt, userDecrypt } from './fhe.js';
 
 export type Deployment = {
@@ -59,12 +59,12 @@ export const COLLATERAL = {
   ],
 } as const;
 
-/** Market params (AgentPerp markets, then bStocks) in confidential units, ready for `addMarket`. */
+/** Market params (AgentPerp markets, then pool-priced coins and stocks) in confidential units, ready for `addMarket`. */
 export function marketParams() {
   const c = COLLATERAL;
   const all = [
     ...c.markets,
-    ...BSTOCK_MARKETS.map(({ symbol, oracleMarketId, maxSize, maxOiPerSide, minCollateral }) => ({
+    ...POOL_MARKETS.map(({ symbol, oracleMarketId, maxSize, maxOiPerSide, minCollateral }) => ({
       symbol,
       oracleMarketId,
       maxSize,

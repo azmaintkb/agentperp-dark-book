@@ -1,4 +1,4 @@
-// Adds every preset market (AgentPerp + bStocks) that the deployed vault doesn't have yet, by symbol, and records
+// Adds every preset market (AgentPerp + pool-priced coins and stocks) that the deployed vault doesn't have yet, by symbol, and records
 // them in deployments/<network>.json. Owner only. Existing markets are left as they are.
 //
 //   npx hardhat run scripts/add-markets.ts --network bscTestnet

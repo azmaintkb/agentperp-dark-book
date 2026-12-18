@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T02:14:47.652Z",
+  "generatedAt": "2026-12-18T04:23:04.150Z",
   "note": "Local in-process demo run. Not a live deployment.",
   "collateral": {
     "symbol": "USDT",
@@ -35,19 +35,54 @@
       "symbol": "TSLAB",
       "oracleMarketId": 11,
       "price": "374000000000000000000000000000000"
+    },
+    {
+      "id": 5,
+      "symbol": "BTC",
+      "oracleMarketId": 20,
+      "price": "44750000000000000000000000000000000"
+    },
+    {
+      "id": 6,
+      "symbol": "BNB",
+      "oracleMarketId": 21,
+      "price": "434000000000000000000000000000000"
+    },
+    {
+      "id": 7,
+      "symbol": "ETH",
+      "oracleMarketId": 22,
+      "price": "1429000000000000000000000000000000"
+    },
+    {
+      "id": 8,
+      "symbol": "CAKE",
+      "oracleMarketId": 23,
+      "price": "1390000000000000000000000000000"
+    },
+    {
+      "id": 9,
+      "symbol": "XRP",
+      "oracleMarketId": 24,
+      "price": "770000000000000000000000000000"
     }
   ],
   "nav": {
     "nav": "100689521000",
-    "epoch": 499346,
-    "at": 1797646689
+    "epoch": 499348,
+    "at": 1797654393
   },
   "openPrices": {
     "0": "1250000000000000000000",
     "1": "9400000000000000000000",
     "2": "3100000000000000000000",
     "10": "135000000000000000000000000000000",
-    "11": "374000000000000000000000000000000"
+    "11": "374000000000000000000000000000000",
+    "20": "44750000000000000000000000000000000",
+    "21": "434000000000000000000000000000000",
+    "22": "1429000000000000000000000000000000",
+    "23": "1390000000000000000000000000000",
+    "24": "770000000000000000000000000000"
   },
   "positions": [
     {
@@ -55,14 +90,14 @@
       "market": "AGCBNB",
       "trader": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "agent": "alpha-momentum",
-      "openedAt": 1797560149,
+      "openedAt": 1797567848,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "1250000000000000000000",
       "handles": {
-        "isLong": "0x6840456860f47d7e1eded4f70ef8ec255d4cbf92bd000000000000007a690000",
-        "size": "0x623d4f8063080c6531098edc5abd66ba692a5c8944ff0000000000007a690500",
-        "collateral": "0xc1fc3e9724debedc6f3e8d957b874eb61fdf405dccff0000000000007a690500"
+        "isLong": "0x5ef4a4dbcb81148f2dafcfa5abca650d0068e29caf000000000000007a690000",
+        "size": "0x63cfe5621cba30ae16530f5d4bae089cd13dc00b57ff0000000000007a690500",
+        "collateral": "0xae46c096d60c3e27f9c6b34b86b6e92b4603d495f4ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
@@ -77,14 +112,14 @@
       "market": "AIBNB",
       "trader": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "agent": "beta-meanrevert",
-      "openedAt": 1797560150,
+      "openedAt": 1797567849,
       "isOpen": true,
       "hasTrigger": false,
       "entryPrice": "9400000000000000000000",
       "handles": {
-        "isLong": "0x053afd54ce3df668a0b2f0616729a41faa5afbda85000000000000007a690000",
-        "size": "0xa1955a602a54c618f7387e1f85a6556d2689565734ff0000000000007a690500",
-        "collateral": "0xb8540185efe531598f10e92885678ce19d6ba36d9aff0000000000007a690500"
+        "isLong": "0x0dbc7fedff8804d34a7605f0de08c3338d91121580000000000000007a690000",
+        "size": "0x8f46e2aede2d0d0569c697540786271c550ef05e1aff0000000000007a690500",
+        "collateral": "0xf6327ea9219b32cae346c1f575567e16d8a2489d20ff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
@@ -99,14 +134,14 @@
       "market": "STARSAIBNB",
       "trader": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
       "agent": "gamma-swing",
-      "openedAt": 1797560151,
+      "openedAt": 1797567850,
       "isOpen": true,
       "hasTrigger": true,
       "entryPrice": "3100000000000000000000",
       "handles": {
-        "isLong": "0x265fb9697c2ec81b15d48b9dfa46be28bc71dcb19e000000000000007a690000",
-        "size": "0xda64d16061f8b227cd5f5cb4b14c00dd07cd40be0aff0000000000007a690500",
-        "collateral": "0x0fe5862cd377b2aedca4fe2f9adf527c7ff591d201ff0000000000007a690500"
+        "isLong": "0x87846608bef76cbc9a904323b3beadba080995555c000000000000007a690000",
+        "size": "0xf82c010063a497970f07627d9f2687743dac9e9aa8ff0000000000007a690500",
+        "collateral": "0xf426662bcce451fbbd4ec45f8fed0fb50e6efc561eff0000000000007a690500"
       },
       "ownerView": {
         "viewer": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
