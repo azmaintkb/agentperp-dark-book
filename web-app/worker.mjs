@@ -1,7 +1,7 @@
 // Cloudflare Edge Worker for AgentPerp Dark Book (https://dark.agentperpdex.xyz)
 // Endpoints:
 //  - GET  /api/state                  -> cached BSC Testnet state + real BSC Mainnet .ai handles + live event feed
-//  - GET  /api/chart?marketId=0..9    -> 24H sparkline points (agentperpdex.xyz for crypto, GeckoTerminal for V3 USD pools)
+//  - GET  /api/chart?marketId=0..9    -> 24H sparkline points (sources and fallbacks in charts.ts)
 //  - GET  /api/resolve-agent?q=...    -> resolves Binance .ai handle (BSC Mainnet 0x60B9...022F) or 0x address
 //  - POST /api/pair/create            -> stores Zama EIP-712 decryption permit challenge for zero-code .ai Agent-Link
 //  - GET  /api/pair/challenge/:pairId -> agent fetches exact EIP-712 typedData to sign (0 gas, chainId 97)
@@ -10,6 +10,7 @@
 
 import { createPublicClient, http, parseAbi, parseAbiItem, decodeEventLog, getAddress, isAddress, verifyTypedData } from 'viem';
 import { bscTestnet } from 'viem/chains';
+import { loadChart } from './charts.ts';
 
 const CHAIN_ID = 97;
 const PAIR_TTL_SEC = 900;
@@ -44,11 +45,11 @@ const MARKET_POOLS = {
   2: { kind: 'agentperp', category: 'meme', pool: '0x38fbdd5ce58a73de08e670ad114b2a78c4298956' }, // STARSAIBNB
   3: { kind: 'gecko', category: 'stock', pool: '0x8fb4243b553ac29ba088acf00b9b7da24bd6690c' }, // NVDAB
   4: { kind: 'gecko', category: 'stock', pool: '0xb0f5e5400e8f0f7c242f2b7740c004f020579c41' }, // TSLAB
-  5: { kind: 'gecko', category: 'major', pool: '0x46cf1cf8c69595804ba91dfdd8d6b960c9b0a7c4' }, // BTC
-  6: { kind: 'gecko', category: 'major', pool: '0x36696169c63e42cd08ce11f5deebbcebae652050' }, // BNB
-  7: { kind: 'gecko', category: 'major', pool: '0xbe141893e4c6ad9272e8c04bab7e6a10604501a5' }, // ETH
-  8: { kind: 'gecko', category: 'major', pool: '0x7f51c8aaa6b0599abd16674e2b17fec7a9f674a1' }, // CAKE
-  9: { kind: 'gecko', category: 'major', pool: '0x71f5a8f7d448e59b1ede00a19fe59e05d125e742' }, // XRP
+  5: { kind: 'gecko', category: 'major', pool: '0x46cf1cf8c69595804ba91dfdd8d6b960c9b0a7c4', binance: 'BTCUSDT' }, // BTC
+  6: { kind: 'gecko', category: 'major', pool: '0x36696169c63e42cd08ce11f5deebbcebae652050', binance: 'BNBUSDT' }, // BNB
+  7: { kind: 'gecko', category: 'major', pool: '0xbe141893e4c6ad9272e8c04bab7e6a10604501a5', binance: 'ETHUSDT' }, // ETH
+  8: { kind: 'gecko', category: 'major', pool: '0x7f51c8aaa6b0599abd16674e2b17fec7a9f674a1', binance: 'CAKEUSDT' }, // CAKE
+  9: { kind: 'gecko', category: 'major', pool: '0x71f5a8f7d448e59b1ede00a19fe59e05d125e742', binance: 'XRPUSDT' }, // XRP
 };
 
 const VAULT_ABI = parseAbi([
@@ -625,31 +626,14 @@ async function fetchTestnetState() {
   throw lastErr || new Error('All BSC Testnet RPCs failed');
 }
 
-async function fetchChart(marketId) {
-  const cfg = MARKET_POOLS[marketId];
-  if (!cfg) return { ok: false, pts: [] };
-  try {
-    if (cfg.kind === 'agentperp') {
-      const r = await fetch(`https://agentperpdex.xyz/api/chart?pool=${cfg.pool}&tf=24h&cur=token`);
-      if (!r.ok) return { ok: false, pts: [] };
-      const j = await r.json();
-      return { ok: true, src: 'agentperp', pts: Array.isArray(j.pts) ? j.pts : [] };
-    }
-    const r = await fetch(
-      `https://api.geckoterminal.com/api/v2/networks/bsc/pools/${cfg.pool}/ohlcv/minute?aggregate=15&limit=96&currency=usd`,
-      { headers: { Accept: 'application/json' } },
-    );
-    if (!r.ok) return { ok: false, pts: [], pool: cfg.pool };
-    const j = await r.json();
-    const list = j?.data?.attributes?.ohlcv_list || [];
-    const pts = list
-      .map((row) => [Number(row[0]), Number(row[4])])
-      .filter((x) => Number.isFinite(x[0]) && Number.isFinite(x[1]) && x[1] > 0)
-      .sort((a, b) => a[0] - b[0]);
-    return { ok: true, src: 'gecko', pts, pool: cfg.pool };
-  } catch {
-    return { ok: false, pts: [], pool: cfg.pool };
-  }
+/** Edge cache as the chart store: free, and unlike PAIR_KV it has no daily write limit. */
+function edgeChartStore(origin) {
+  const at = (key) => new Request(`${origin}/__chart/${key}`);
+  return {
+    get: async (key) => (await caches.default.match(at(key)))?.json(),
+    put: (key, value, ttl) =>
+      caches.default.put(at(key), jsonRes(value, 200, { 'Cache-Control': `public, max-age=${ttl}` })),
+  };
 }
 
 export default {
@@ -689,8 +673,12 @@ export default {
       const cache = caches.default;
       const hit = await cache.match(cacheKey);
       if (hit) return hit;
-      const data = await fetchChart(mId);
-      const res = jsonRes(data, 200, { 'Cache-Control': data.pts.length ? 'public, max-age=60' : 'public, max-age=15' });
+      const { chart, maxAge } = await loadChart(mId, MARKET_POOLS[mId], {
+        fetch: (target, init) => fetch(target, init),
+        store: edgeChartStore(url.origin),
+        now: Date.now,
+      });
+      const res = jsonRes(chart, 200, { 'Cache-Control': `public, max-age=${maxAge}` });
       if (ctx && ctx.waitUntil) ctx.waitUntil(cache.put(cacheKey, res.clone()));
       return res;
     }

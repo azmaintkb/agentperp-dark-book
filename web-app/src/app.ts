@@ -150,6 +150,9 @@ const appState = {
   data: null as ApiState | null,
   charts: new Map<number, [number, number][]>(),
   chartsLoaded: false,
+  chartsLoading: false,
+  chartFetchedAt: new Map<number, number>(),
+  chartAsOf: new Map<number, number>(),
   permit: null as ActivePermit | null,
   permitSource: null as 'agent' | 'wallet' | null,
   permitHandle: '',
@@ -477,16 +480,25 @@ function getOnboardPrompt(): string {
 // Data Loading + Live 24H Sparklines
 // ---------------------------------------------------------------------------
 
+const CHART_REFRESH_MS = 5 * 60_000;
+
 async function fetchCharts() {
-  const markets = appState.data?.markets || [];
-  if (!markets.length) return;
+  // Runs on every state poll, but only asks for charts that are missing, out of date or past their refresh time.
+  const now = Date.now();
+  const markets = (appState.data?.markets || []).filter(
+    (m) => now - (appState.chartFetchedAt.get(m.id) ?? 0) >= CHART_REFRESH_MS,
+  );
+  if (!markets.length || appState.chartsLoading) return;
+  appState.chartsLoading = true;
   await Promise.all(
     markets.map(async (m) => {
       try {
         const res = await fetch(`/api/chart?marketId=${m.id}`);
         const j = await res.json();
         let pts: [number, number][] = Array.isArray(j.pts) ? j.pts : [];
-        if (!pts.length && m.quoteUnit === 'USD' && m.pool) {
+        let asOf = Number(j.asOf) || now;
+        let fresh = pts.length >= 2 && !j.stale;
+        if (!pts.length && !appState.charts.has(m.id) && m.quoteUnit === 'USD' && m.pool) {
           const g = await fetch(
             `https://api.geckoterminal.com/api/v2/networks/bsc/pools/${m.pool}/ohlcv/minute?aggregate=15&limit=96&currency=usd`,
             { headers: { Accept: 'application/json' } },
@@ -498,16 +510,21 @@ async function fetchCharts() {
               .map((row: any) => [Number(row[0]), Number(row[4])] as [number, number])
               .filter((x: [number, number]) => Number.isFinite(x[0]) && Number.isFinite(x[1]) && x[1] > 0)
               .sort((a: [number, number], b: [number, number]) => a[0] - b[0]);
+            asOf = now;
+            fresh = pts.length >= 2;
           }
         }
         if (pts.length >= 2) {
           appState.charts.set(m.id, pts);
+          appState.chartAsOf.set(m.id, asOf);
+          if (fresh) appState.chartFetchedAt.set(m.id, now);
         }
       } catch {
-        // leave sparkline empty
+        // keep what is shown; the next state poll tries again
       }
     }),
   );
+  appState.chartsLoading = false;
   appState.chartsLoaded = true;
   renderMarkets();
   renderQuickTrade();
@@ -519,6 +536,14 @@ function chart24hPct(pts: [number, number][] | undefined): number | null {
   const last = pts[pts.length - 1][1];
   if (!first || first <= 0) return null;
   return ((last - first) / first) * 100;
+}
+
+/** "24H", plus the time of the data when the chart could not be refreshed for a while. */
+function chartLabel(marketId: number): string {
+  const asOf = appState.chartAsOf.get(marketId);
+  if (!asOf || Date.now() - asOf < 3 * CHART_REFRESH_MS) return '24H';
+  const time = new Date(asOf).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return appState.lang === 'zh' ? `24H · 截至 ${time}` : `24H · as of ${time}`;
 }
 
 function renderSparklineSvg(pts: [number, number][] | undefined, label = '24H'): string {
@@ -556,7 +581,7 @@ async function fetchState(fresh = false) {
     if (!json.ok) throw new Error('State fetch failed');
     appState.data = json;
     renderAll();
-    if (!appState.chartsLoaded) void fetchCharts();
+    void fetchCharts();
     if (appState.permit) await syncPrivateData();
     else if (appState.walletAddress) await refreshWalletInfo();
   } catch (err: any) {
@@ -1741,7 +1766,7 @@ function renderMarketCard(m: MarketData, zh: boolean): string {
       <span class="price">${fmtPrice(m.twap, m.quoteUnit)}</span>
       <span class="chg ${spreadCls}">Δ ${(m.spreadBps / 100).toFixed(2)}%</span>
     </div>
-    ${renderSparklineSvg(appState.charts.get(m.id))}
+    ${renderSparklineSvg(appState.charts.get(m.id), chartLabel(m.id))}
     <div class="meta"><span>${oracleSrc}</span><span>Spot ${fmtPrice(m.spot, m.quoteUnit)}</span></div>
     <div class="meta"><span>${zh ? '单仓上限' : 'Max Size'}: ${fmtUsdt(m.maxSize, 0)} cUSDT</span><span>${zh ? '多空持仓' : 'OI L/S'}: Private</span></div>
     <div class="meta"><span>${zh ? '预言机更新' : 'Oracle'}: ${ageStr}</span><span>${zh ? '最低保证金' : 'Min'}: ${fmtUsdt(m.minCollateral, 0)} cUSDT</span></div>
@@ -1880,7 +1905,7 @@ function renderQuickTrade() {
         </div>
       </div>
       <div class="qt-right">
-        ${renderSparklineSvg(pts, `${m.symbol} · 24H`)}
+        ${renderSparklineSvg(pts, `${m.symbol} · ${chartLabel(m.id)}`)}
       </div>
     </div>`;
 }
