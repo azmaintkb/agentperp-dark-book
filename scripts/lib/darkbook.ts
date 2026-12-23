@@ -9,6 +9,7 @@ import { getAddress, type Address, type Hex } from 'viem';
 
 import { POOL_MARKETS } from './pools.js';
 import { encryptInputs, publicDecrypt, userDecrypt } from './fhe.js';
+import { CheckPlanner, DEFAULT_RULES, priceUsable, pricePushDue, type Feed, type KeeperRules } from './keeper-rules.js';
 
 export type Deployment = {
   network: string;
@@ -258,6 +259,7 @@ export type KeeperLog = (line: string) => void;
 
 export class DarkBookKeeper {
   private lastNavRequestAt = 0;
+  private readonly planner: CheckPlanner;
 
   constructor(
     readonly conn: NetworkConnection,
@@ -266,7 +268,10 @@ export class DarkBookKeeper {
     readonly prices: PriceSource | null,
     readonly log: KeeperLog = (l) => console.log(l),
     readonly navEverySeconds = 600,
-  ) {}
+    readonly rules: KeeperRules = DEFAULT_RULES,
+  ) {
+    this.planner = new CheckPlanner(rules);
+  }
 
   static async create(
     conn: NetworkConnection,
@@ -275,25 +280,44 @@ export class DarkBookKeeper {
     prices: PriceSource | null,
     log?: KeeperLog,
     navEverySeconds?: number,
+    rules?: KeeperRules,
   ) {
-    return new DarkBookKeeper(conn, d, await contractsFor(conn, d, wallet), prices, log, navEverySeconds);
+    return new DarkBookKeeper(conn, d, await contractsFor(conn, d, wallet), prices, log, navEverySeconds, rules);
   }
 
-  /** One full pass: mirror prices, check every open position, publish NAV when due. */
+  /** One full pass: push prices that are due, run the checks that can matter, publish NAV when due. */
   async runOnce(nowSeconds = Math.floor(Date.now() / 1000)) {
-    if (this.prices) await this.mirrorPrices();
+    const pushed = this.prices ? await this.mirrorPrices() : 0;
+    const feeds = new Map<number, Feed>();
+    for (const m of this.d.markets) feeds.set(m.id, await this.feed(m.oracleMarketId));
     const count = await this.c.vault.read.positionCount();
     let liquidated = 0;
     let triggered = 0;
+    let checks = 0;
     for (let id = 1n; id <= count; id++) {
       const p = await this.c.vault.read.getPosition([id]);
       if (!p[3]) continue;
+      const feed = feeds.get(p[1]);
+      const now = await this.chainTime();
+      if (!feed || !priceUsable(feed, now)) continue; // the vault would revert with StalePrice
+      const [openedAt, entry] = [p[2], p[5]];
       try {
-        if (await this.checkLiquidation(id)) {
-          liquidated++;
-          continue;
+        if (this.planner.liquidationDue(id, entry, openedAt, feed.twap, now)) {
+          checks++;
+          const c = await this.checkLiquidation(id);
+          if (c.result) {
+            liquidated++;
+            continue;
+          }
+          this.planner.liquidationCleared(id, entry, openedAt, c.price, c.requestedAt);
         }
-        if (p[4] && (await this.checkTrigger(id))) triggered++;
+        const levels = `${p[10]}:${p[11]}`;
+        if (p[4] && this.planner.triggerDue(id, entry, openedAt, levels, feed, now)) {
+          checks++;
+          const c = await this.checkTrigger(id);
+          if (c.result) triggered++;
+          else this.planner.triggerCleared(id, entry, levels, c.price, c.requestedAt);
+        }
       } catch (err) {
         // One position's failure (e.g. a stale price on its market) must not stop the rest of the pass.
         this.log(`  keeper: position #${id} skipped: ${(err as Error).message.split('\n')[0]}`);
@@ -303,48 +327,79 @@ export class DarkBookKeeper {
       await this.publishNav();
       this.lastNavRequestAt = nowSeconds;
     }
-    return { liquidated, triggered };
+    return { liquidated, triggered, checks, pushed };
   }
 
+  private async chainTime() {
+    return (await (await this.conn.viem.getPublicClient()).getBlock()).timestamp;
+  }
+
+  private async feed(oracleMarketId: number): Promise<Feed> {
+    const [spot, twap, updatedAt] = await this.c.oracle.read.getPrices([BigInt(oracleMarketId)]);
+    return { spot, twap, updatedAt };
+  }
+
+  /** Push the prices that are getting old or have moved. Returns how many were pushed. */
   async mirrorPrices() {
+    let pushed = 0;
     for (const m of this.d.markets) {
-      const px = await this.prices!(m.oracleMarketId);
-      if (!px) continue;
-      const id = BigInt(m.oracleMarketId);
-      await waitTx(
-        this.conn,
-        px.updatedAt === undefined || process.env.MIRROR_FRESH_TIMESTAMPS === '1'
-          ? await this.c.oracle.write.push([id, px.spot, px.twap])
-          : await this.c.oracle.write.pushAt([id, px.spot, px.twap, px.updatedAt]),
-      );
+      try {
+        const px = await this.prices!(m.oracleMarketId);
+        if (!px) {
+          this.log(`  keeper: no source price for ${m.symbol}`);
+          continue;
+        }
+        const sourceTime = process.env.MIRROR_FRESH_TIMESTAMPS === '1' ? undefined : px.updatedAt;
+        if (!pricePushDue(await this.feed(m.oracleMarketId), px, await this.chainTime(), this.rules, sourceTime))
+          continue;
+        const id = BigInt(m.oracleMarketId);
+        await waitTx(
+          this.conn,
+          sourceTime === undefined
+            ? await this.c.oracle.write.push([id, px.spot, px.twap])
+            : await this.c.oracle.write.pushAt([id, px.spot, px.twap, sourceTime]),
+        );
+        pushed++;
+      } catch (err) {
+        // One market's failure must not leave the others without a fresh price.
+        this.log(`  keeper: price push for ${m.symbol} failed: ${(err as Error).message.split('\n')[0]}`);
+      }
     }
+    return pushed;
   }
 
   /** Request the 1-bit liquidation check, fetch its public decryption + KMS proof, finalize. */
-  async checkLiquidation(id: bigint): Promise<boolean> {
+  async checkLiquidation(id: bigint) {
     if (!(await this.c.vault.read.getPendingCheck([id, CHECK_LIQUIDATION]))[3]) {
       await waitTx(this.conn, await this.c.vault.write.requestLiquidationCheck([id]));
     }
-    const { result, proof } = await this.decryptCheck(id, CHECK_LIQUIDATION);
+    const { result, proof, price, requestedAt } = await this.decryptCheck(id, CHECK_LIQUIDATION);
     await waitTx(this.conn, await this.c.vault.write.finalizeLiquidation([id, result, proof]));
     if (result) this.log(`  keeper: position #${id} was under maintenance margin -> liquidated`);
-    return result;
+    return { result, price, requestedAt };
   }
 
-  async checkTrigger(id: bigint): Promise<boolean> {
+  async checkTrigger(id: bigint) {
     if (!(await this.c.vault.read.getPendingCheck([id, CHECK_TRIGGER]))[3]) {
       await waitTx(this.conn, await this.c.vault.write.requestTriggerCheck([id]));
     }
-    const { result, proof } = await this.decryptCheck(id, CHECK_TRIGGER);
+    const { result, proof, price, requestedAt } = await this.decryptCheck(id, CHECK_TRIGGER);
     await waitTx(this.conn, await this.c.vault.write.finalizeTrigger([id, result, proof]));
     if (result) this.log(`  keeper: position #${id} hit its encrypted TP/SL -> closed`);
-    return result;
+    return { result, price, requestedAt };
   }
 
   private async decryptCheck(id: bigint, kind: number) {
-    const handle = await readHandle(async () => (await this.c.vault.read.getPendingCheck([id, kind]))[2] as Hex);
+    // Price and time come from the check itself: it may have been requested earlier, or by another keeper.
+    let requestedAt = 0n;
+    let price = 0n;
+    const handle = await readHandle(async () => {
+      const c = await this.c.vault.read.getPendingCheck([id, kind]);
+      [requestedAt, price] = [c[0], c[1]];
+      return c[2] as Hex;
+    });
     const dec = await publicDecrypt(this.conn, handle);
-    return { result: Boolean(dec.value), proof: dec.proof };
+    return { result: Boolean(dec.value), proof: dec.proof, price, requestedAt };
   }
 
   /**

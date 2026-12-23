@@ -9,6 +9,7 @@
 //  - GET  /api/pair/status/:pairId    -> browser polls completion (Bearer pollSecret)
 
 import { createPublicClient, http, parseAbi, parseAbiItem, decodeEventLog, getAddress, isAddress, verifyTypedData } from 'viem';
+import { bscTestnet } from 'viem/chains';
 
 const CHAIN_ID = 97;
 const PAIR_TTL_SEC = 900;
@@ -401,7 +402,13 @@ async function fetchTestnetState() {
   let lastErr;
   for (const rpc of TESTNET_RPCS) {
     try {
-      const pc = createPublicClient({ transport: http(rpc, { timeout: 10_000 }) });
+      // Contract reads made together share one Multicall3 request. Sent one by one they need 50+ requests per page
+      // load, growing with every position, and Cloudflare limits how many a Worker may make.
+      const pc = createPublicClient({
+        chain: bscTestnet,
+        batch: { multicall: { batchSize: 100_000 } },
+        transport: http(rpc, { timeout: 10_000, retryCount: 1 }),
+      });
       const nowSec = Math.floor(Date.now() / 1000);
       const [
         blockNumber,
