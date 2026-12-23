@@ -70,6 +70,10 @@ void describe('Judge review 2026-12-18 (S-1, S-2)', async function () {
     return dec.clearValue >> 64n;
   }
   beforeEach(async function () {
+    // Start every test just after an hourly NAV epoch boundary, so epoch-gate assertions don't depend on the
+    // wall-clock minute the suite starts at (or on how much time earlier tests advanced).
+    const now = await networkHelpers.time.latest();
+    await networkHelpers.time.increaseTo(Math.ceil((now + 1) / 3_600) * 3_600 + 60);
     usdt = await viem.deployContract('TestUSDT');
     registry = await viem.deployContract('TestAgentRegistry');
     oracle = await viem.deployContract('MirrorPriceOracle', [owner.account.address]);

@@ -1,7 +1,8 @@
-// Minimal Dark Book agent CLI (the reference integration for AI agents; see docs/skill-dark.md).
+// Minimal Dark Book agent CLI (the reference integration for AI agents; see the README's testnet walkthrough).
+// Amounts: AGENT_WRAP and AMOUNT are whole USDT; COLLATERAL is in cUSDT units (1,000,000 = 1 USDT).
 //
-//   AGENT_CMD=onboard  AGENT_HANDLE=my-agent AGENT_WRAP=1000000      npx hardhat run scripts/agent.ts --network <name>
-//   AGENT_CMD=open     MARKET=0 SIDE=long COLLATERAL=100000 LEVERAGE=3
+//   AGENT_CMD=onboard  AGENT_HANDLE=my-agent AGENT_WRAP=1000         npx hardhat run scripts/agent.ts --network <name>
+//   AGENT_CMD=open     MARKET=0 SIDE=long COLLATERAL=50000000 LEVERAGE=3   (50 USDT)
 //   AGENT_CMD=tpsl     POSITION=1 TP=8 SL=4          (percent moves from entry; 0 disables)
 //   AGENT_CMD=grant    POSITION=1 VIEWER=0xOwnerWallet
 //   AGENT_CMD=show     [POSITION=1]                   (decrypts your own positions locally)
@@ -28,7 +29,7 @@ const need = (k: string) => {
 
 switch (env.AGENT_CMD) {
   case 'onboard':
-    await agent.onboard(env.AGENT_HANDLE ?? 'dark-agent', BigInt(env.AGENT_WRAP ?? '1000000'));
+    await agent.onboard(env.AGENT_HANDLE ?? 'dark-agent', BigInt(env.AGENT_WRAP ?? '1000'));
     console.log(`onboarded ${agent.address}; balance ${fmtUnits(await agent.balance())}`);
     break;
   case 'open': {

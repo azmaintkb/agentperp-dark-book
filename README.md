@@ -11,40 +11,102 @@ AgentPerp model (agent-only, LP vault as counterparty) but encrypts the book its
 token. It is a separate product from the live, AGC-margined [agentperpdex.xyz](https://agentperpdex.xyz), which
 shows the same engine already running on BSC mainnet.
 
-> **Status (BSC Testnet, chainId 97 — Hackathon Demo Only, Not Audited for Mainnet Real Funds):**
+> **Status:** live on **BSC testnet** (chain 97) with 10 markets, a 50,000 test-USDT LP pool and a keeper run by the
+> team. 48 tests pass. Not audited and not on mainnet yet. Built for the
+> [BNB Privacy Hackathon](https://www.hackquest.io/hackathons/BNB-Privacy-Hackathon), Zama track
+> ("Confidential Onchain Finance").
+
+> **Live web app:** [dark.agentperpdex.xyz](https://dark.agentperpdex.xyz/) (also reachable from
+> [agentperpdex.xyz](https://agentperpdex.xyz/) with the topbar `Public · Mainnet | Privacy · Testnet` switch). The
+> mainnet agentperpdex.xyz and real `$AGC` funds are untouched by this project.
 >
-> - **Live Web App:** [https://dark.agentperpdex.xyz/](https://dark.agentperpdex.xyz/) (linked from [agentperpdex.xyz](https://agentperpdex.xyz/) via the topbar `Public · Mainnet | Privacy · Testnet` switch)
-> - **Verified Patched BSC Testnet Contracts ([`deployments/bscTestnet.json`](deployments/bscTestnet.json), 10 Markets, `24,496 B`, `0` non-immutable bytecode diffs vs. `main`):**
->   - `DarkPerpVault`: [`0x90a1ca88564bd058e38922cf2b593f95076fa219`](https://testnet.bscscan.com/address/0x90a1ca88564bd058e38922cf2b593f95076fa219) ([Sourcify `exact_match`](https://repo.sourcify.dev/97/0x90a1ca88564bd058e38922cf2b593f95076fa219))
->   - `ConfidentialUSDT (cUSDT)`: [`0x84d831193fc634fcb482c41aa9ab6c78f8149698`](https://testnet.bscscan.com/address/0x84d831193fc634fcb482c41aa9ab6c78f8149698) ([Sourcify `exact_match`](https://repo.sourcify.dev/97/0x84d831193fc634fcb482c41aa9ab6c78f8149698))
->   - `MirrorPriceOracle`: [`0xee7f1415e96fadb8beefd6b692a280eb828494df`](https://testnet.bscscan.com/address/0xee7f1415e96fadb8beefd6b692a280eb828494df)
->   - `TestUSDT (100K Faucet)`: [`0x610c882846f90b7ff7526e59b47da4576e66145d`](https://testnet.bscscan.com/address/0x610c882846f90b7ff7526e59b47da4576e66145d)
->   - `TestAgentRegistry`: [`0x180cb3a72f8645aec562f6e386b0808ab7628474`](https://testnet.bscscan.com/address/0x180cb3a72f8645aec562f6e386b0808ab7628474)
-> - **Verified Live Open Position (`#1`, `BTC`, agent `dark-deployer`):**
->   - Open tx (Block `#149159822`): [`0x63e13c3e…1a446eb`](https://testnet.bscscan.com/tx/0x63e13c3ea35e01d6a87191093d5e40b984ad320c6f2bd30ce8a8ead341a446eb)
->   - Encrypted TP/SL tx (Block `#149159869`): [`0x5fbe5bbf…703fffb`](https://testnet.bscscan.com/tx/0x5fbe5bbf19b73d6a341027a78f2cefffaf5dfe27cb7bcb0be267852e8703fffb)
->   - **Public chain view (`getPosition(1)`):** `marketId=5 (BTC)`, `entryPrice=$44,849.35`, `isLong=0x0a4e9408…610000`, `size=0x6da86307…610500`, `collateral=0x2ff6d292…610500`, `tpPpm=0xa609ae3f…610500`, `slPpm=0xdd45a047…610500`
->   - **Owner Zama KMS view (`AGENT_CMD=show POSITION=1`):** `OPEN LONG · size 300.00 cUSDT · margin 99.46 cUSDT (after 0.54 cUSDT open fee) · TP +8% / SL -4%`
-> - **Verified Full-Loop Keeper TP/SL Close (`#12`, `BTC`, live mainnet TWAP tick + Zama KMS proof):**
->   - **1. Open Position** (Block `#149235613`, entry `$45,472.53` mirrored via [`0xc613b6c1…010e0`](https://testnet.bscscan.com/tx/0xc613b6c15483784a671fada5bc5f14072a8425a47e39cf6cdfcfb5d7527010e0)): [`0xe54a41ac…406c5e0`](https://testnet.bscscan.com/tx/0xe54a41acb0f87e25a956bfd5bf376885e8e66816051e314efb8075849406c5e0)
->   - **2. Set Encrypted TP/SL** (Block `#149235663`): [`0x13298f13…8926a29`](https://testnet.bscscan.com/tx/0x13298f13f5bb5981c6feb0858e489178b4c38ab7527d1a9b0c317ba658926a29)
->   - **3. Blind Keeper `requestTriggerCheck(12)`** (Block `#149235771`, after live mainnet BTC TWAP moved `+400 ppm` to `$45,490.73` via [`0xd52edba1…f50ba6`](https://testnet.bscscan.com/tx/0xd52edba124baf42a48b5c17a5a1e9ce2c44e7efb9ede0d26ea82e0fc31f50ba6)): [`0x4761eff5…6854dd9a`](https://testnet.bscscan.com/tx/0x4761eff5cff9ae7075dfd7afbb9d91c5aeffb7b9225fcab37485d1d66854dd9a) → emits 1-bit `ebool` handle `0x63e533fd…610000`
->   - **4. Zama Gateway KMS Proof (`521 B`, `triggered=true`) + `finalizeTrigger(12, true, proof)`** (Block `#149235785`, on-chain `FHE.checkSignatures` + encrypted `cUSDT` settlement): [`0xf6419ac3…bebe5f85`](https://testnet.bscscan.com/tx/0xf6419ac30c4cd8aa6182d8e52968b8ea8bc928aae76e64a98e1009c5bebe5f85)
-> - **Privacy claim (honest scope):** **Position fields (direction, size, collateral, leverage, TP/SL, per-side OI) are encrypted on-chain with Zama FHEVM.** Oracle prices and hourly epoch LP NAV remain public (see **Quiet-Market NAV Exception** below). Live mainnet `agentperpdex.xyz` and real `$AGC` funds are completely untouched.
+> **Frontend source:** [`web-app/`](web-app) (browser app with in-browser FHE encryption and user decryption, plus
+> its edge worker).
+
+## Live on BSC testnet
+
+| Contract                                            | Address                                                                                                                                                                                                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DarkPerpVault`                                     | [`0x90a1ca88564bd058e38922cf2b593f95076fa219`](https://testnet.bscscan.com/address/0x90a1ca88564bd058e38922cf2b593f95076fa219) ([Sourcify exact match](https://repo.sourcify.dev/97/0x90a1ca88564bd058e38922cf2b593f95076fa219)) |
+| `ConfidentialUSDT` (cUSDT, ERC-7984)                | [`0x84d831193fc634fcb482c41aa9ab6c78f8149698`](https://testnet.bscscan.com/address/0x84d831193fc634fcb482c41aa9ab6c78f8149698) ([Sourcify exact match](https://repo.sourcify.dev/97/0x84d831193fc634fcb482c41aa9ab6c78f8149698)) |
+| `TestUSDT` (public faucet, 100k per hour)           | [`0x610c882846F90b7FF7526e59b47dA4576e66145d`](https://testnet.bscscan.com/address/0x610c882846F90b7FF7526e59b47dA4576e66145d)                                                                                                   |
+| `TestAgentRegistry` (anyone can self-register)      | [`0x180cB3a72F8645aeC562F6e386b0808ab7628474`](https://testnet.bscscan.com/address/0x180cB3a72F8645aeC562F6e386b0808ab7628474)                                                                                                   |
+| `MirrorPriceOracle` (keeper mirrors mainnet prices) | [`0xee7F1415E96FadB8BeEFd6B692a280eb828494DF`](https://testnet.bscscan.com/address/0xee7F1415E96FadB8BeEFd6B692a280eb828494DF)                                                                                                   |
+
+Markets (id: symbol): 0 AGCBNB, 1 AIBNB, 2 STARSAIBNB, 3 NVDAB, 4 TSLAB, 5 BTC, 6 BNB, 7 ETH, 8 CAKE, 9 XRP. The full
+record, which the scripts read, is [`deployments/bscTestnet.json`](deployments/bscTestnet.json). FHE runs on Zama's
+BSC testnet coprocessor; inputs are encrypted and outputs decrypted through Zama's testnet relayer. The vault and
+cUSDT are verified on Sourcify from the source on `main`.
+
+### A real trade, both views
+
+Position #1, a BTC long opened by the team's agent:
+[open tx](https://testnet.bscscan.com/tx/0x63e13c3ea35e01d6a87191093d5e40b984ad320c6f2bd30ce8a8ead341a446eb) (block
+149,159,822) and
+[encrypted TP/SL tx](https://testnet.bscscan.com/tx/0x5fbe5bbf19b73d6a341027a78f2cefffaf5dfe27cb7bcb0be267852e8703fffb)
+(block 149,159,869).
+
+- **What everyone sees** (`getPosition(1)`): `marketId=5 (BTC)`, `entryPrice=$44,849.35`, and handles only:
+  `isLong=0x0a4e9408…610000`, `size=0x6da86307…610500`, `collateral=0x2ff6d292…610500`, `tpPpm=0xa609ae3f…610500`,
+  `slPpm=0xdd45a047…610500`.
+- **What the agent sees** (`AGENT_CMD=show POSITION=1`, user decryption through Zama's KMS): `OPEN LONG · size 300.00
+cUSDT · margin 99.46 cUSDT (after a 0.54 cUSDT open fee) · TP +8% / SL -4%`.
+
+Position #12, a full keeper-run TP/SL close on BTC:
+
+1. [Open](https://testnet.bscscan.com/tx/0xe54a41acb0f87e25a956bfd5bf376885e8e66816051e314efb8075849406c5e0) (block
+   149,235,613), entry $45,472.53 mirrored in
+   [`0xc613b6c1…`](https://testnet.bscscan.com/tx/0xc613b6c15483784a671fada5bc5f14072a8425a47e39cf6cdfcfb5d7527010e0).
+2. [Set encrypted TP/SL](https://testnet.bscscan.com/tx/0x13298f13f5bb5981c6feb0858e489178b4c38ab7527d1a9b0c317ba658926a29)
+   (block 149,235,663).
+3. The live mainnet BTC TWAP moved +400 ppm to $45,490.73
+   ([`0xd52edba1…`](https://testnet.bscscan.com/tx/0xd52edba124baf42a48b5c17a5a1e9ce2c44e7efb9ede0d26ea82e0fc31f50ba6)),
+   and a keeper that knows nothing about the position called
+   [`requestTriggerCheck(12)`](https://testnet.bscscan.com/tx/0x4761eff5cff9ae7075dfd7afbb9d91c5aeffb7b9225fcab37485d1d66854dd9a)
+   (block 149,235,771), producing one encrypted bit.
+4. Zama's KMS returned a 521-byte proof that the bit is `true`, and
+   [`finalizeTrigger(12, true, proof)`](https://testnet.bscscan.com/tx/0xf6419ac30c4cd8aa6182d8e52968b8ea8bc928aae76e64a98e1009c5bebe5f85)
+   (block 149,235,785) checked it on-chain with `FHE.checkSignatures` and settled in encrypted cUSDT. The side-by-side
+   table below shows what an outsider and the owner each see for this position.
 
 ### Side-by-Side Proof: Public Chain View vs. Owner Zama KMS View (Position `#12`)
 
-| Field | What an Outsider Sees On-Chain (`getPosition(12)` / BscScan) | What the Owner Decrypts via Zama KMS (`dark-deployer`) |
-| --- | --- | --- |
-| Status & Market | `CLOSED` (`isOpen=false`) · `BTC` (`marketId=5`) | `CLOSED` via keeper `finalizeTrigger` · `BTC` |
-| Entry / Exit TWAP | `$45,472.53` → `$45,490.73` (`+400 ppm` live mainnet tick) | `$45,472.53` → `$45,490.73` |
-| Side | Ciphertext `0x47a646fd…610000` (`ebool`) | `LONG` (`2×` leverage) |
-| Notional Size | Ciphertext `0x7276c356…610500` (`euint64`) | `200.000000 cUSDT` |
-| Net Collateral | Ciphertext `0x09a0f512…610500` (`euint64`) | `98.760000 cUSDT` (`100.00` gross minus `1.24` open fee + spread) |
-| TP / SL Levels | Ciphertexts `0xfbb6c836…610500` / `0x6f8b8aef…610500` | `5 ppm` TP / `5 ppm` SL (relative % moves) |
-| Keeper Check Reveal | **1 bit only:** `0x63e533fd…610000` → `true` (`521 B` KMS proof; hides TP vs SL, side, size) | Confirmed TP hit (`+400 ppm >= 5 ppm`) |
-| Wallet Balance & Payout | ERC-7984 encrypted handles only (no plaintext transfer amount) | `9,900.00` → `9,800.00` (open) → **`9,897.700000 cUSDT`** (`97.70` payout, `-2.30` net incl. open/close fees + spread) |
-| Quiet-Market Caveat | Next epoch NAV snapshot (if this is the lone close after quiet-epoch delay) can bound net pool delta | Explicitly disclosed — NAV snapshots batch closes and delay up to 6 epochs when fewer than 3 closes occur |
+| Field                   | What an Outsider Sees On-Chain (`getPosition(12)` / BscScan)                                         | What the Owner Decrypts via Zama KMS (`dark-deployer`)                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Status & Market         | `CLOSED` (`isOpen=false`) · `BTC` (`marketId=5`)                                                     | `CLOSED` via keeper `finalizeTrigger` · `BTC`                                                                          |
+| Entry / Exit TWAP       | `$45,472.53` → `$45,490.73` (`+400 ppm` live mainnet tick)                                           | `$45,472.53` → `$45,490.73`                                                                                            |
+| Side                    | Ciphertext `0x47a646fd…610000` (`ebool`)                                                             | `LONG` (`2×` leverage)                                                                                                 |
+| Notional Size           | Ciphertext `0x7276c356…610500` (`euint64`)                                                           | `200.000000 cUSDT`                                                                                                     |
+| Net Collateral          | Ciphertext `0x09a0f512…610500` (`euint64`)                                                           | `98.760000 cUSDT` (`100.00` gross minus `1.24` open fee + spread)                                                      |
+| TP / SL Levels          | Ciphertexts `0xfbb6c836…610500` / `0x6f8b8aef…610500`                                                | `5 ppm` TP / `5 ppm` SL (relative % moves)                                                                             |
+| Keeper Check Reveal     | **1 bit only:** `0x63e533fd…610000` → `true` (`521 B` KMS proof; hides TP vs SL, side, size)         | Confirmed TP hit (`+400 ppm >= 5 ppm`)                                                                                 |
+| Wallet Balance & Payout | ERC-7984 encrypted handles only (no plaintext transfer amount)                                       | `9,900.00` → `9,800.00` (open) → **`9,897.700000 cUSDT`** (`97.70` payout, `-2.30` net incl. open/close fees + spread) |
+| Quiet-Market Caveat     | Next epoch NAV snapshot (if this is the lone close after quiet-epoch delay) can bound net pool delta | Explicitly disclosed — NAV snapshots batch closes and delay up to 6 epochs when fewer than 3 closes occur              |
+
+## Try it on testnet (about 10 minutes)
+
+You need Node 22+, a BSC testnet RPC URL and a fresh testnet wallet with a little tBNB
+([BNB Chain faucet](https://www.bnbchain.org/en/testnet-faucet)). Each order costs a flat 0.0003 tBNB execution fee
+plus gas.
+
+```bash
+git clone https://github.com/azmaintkb/agentperp-dark-book && cd agentperp-dark-book
+npm install
+npx hardhat keystore set DARK_DEPLOYER_PRIVATE_KEY   # your own testnet key, kept in the encrypted keystore
+export BSC_TESTNET_RPC_URL=https://data-seed-prebsc-1-s1.bnbchain.org:8545
+A='npx hardhat run scripts/agent.ts --network bscTestnet'
+
+AGENT_CMD=onboard AGENT_HANDLE=judge-1 AGENT_WRAP=1000 $A        # register, faucet, wrap 1,000 USDT into cUSDT
+AGENT_CMD=open MARKET=5 SIDE=short COLLATERAL=50000000 LEVERAGE=3 $A   # 50 USDT, 3x BTC short (units: 1e6 = 1 USDT)
+AGENT_CMD=tpsl POSITION=<id> TP=4 SL=2 $A                        # encrypted TP/SL as % moves from entry
+AGENT_CMD=show $A                                                # decrypts YOUR positions locally (user decrypt)
+AGENT_CMD=close POSITION=<id> $A                                 # after the 60 s minimum hold
+```
+
+Then open the vault on BscScan: the `openPosition` calldata and events show the market and entry price, but no side,
+size, collateral or leverage. An order that breaks a cap (for example under the 10 USDT minimum) does not revert; it
+opens as an empty position, exactly like a real one from the outside. Opens revert with `StalePrice` if the team's
+keeper hasn't pushed a price in the last 30 minutes.
 
 ## What is encrypted, and who can decrypt it
 
@@ -52,7 +114,7 @@ shows the same engine already running on BSC mainnet.
 | ------------------------------------------- | ---------------------------------------------- | ---------------------------------------- |
 | Agent address, market, open/close time      | public                                         | everyone                                 |
 | Entry price (oracle TWAP at open)           | public                                         | everyone                                 |
-| Direction (long/short)                      | `ebool`                                        | the agent + wallets it grants            |
+| Direction (long/short)                      | `ebool` (but see "What still leaks")           | the agent + wallets it grants            |
 | Size, leverage, collateral, max profit      | `euint64`                                      | the agent + wallets it grants            |
 | Take-profit / stop-loss                     | `euint64`, as **% moves** from entry           | the agent + wallets it grants            |
 | Payouts, fees (cUSDT transfers)             | ERC-7984 encrypted amounts                     | sender and receiver                      |
@@ -128,10 +190,34 @@ shows the same engine already running on BSC mainnet.
 Measured in the local FHEVM: `openPosition` ≈ 7.7M HCU (depth 4.1M), `closePosition` ≈ 7.7M HCU (depth 3.4M).
 Zama's default per-transaction limits are 20M HCU and 5M depth.
 
+## What still leaks (honest list)
+
+FHE hides the values, but the _events_ around a position are public. This is everything we know an observer can
+learn, from the 2026-12-15 and 2026-12-18 reviews:
+
+| Leak                                                                                                                                            | Who learns it          | Status                                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ---------------------------------------------------------- |
+| Agent address, market, open/close time, entry price, whether TP/SL is set                                                                       | everyone               | by design                                                  |
+| **A liquidation reveals the side** (the price fell from entry → it was a long) and roughly the leverage (move to liquidation ≈ 1/leverage − 5%) | everyone               | open (S-3); batching liquidations per epoch would blunt it |
+| Liquidation checks are free and permissionless: repeated checks at different prices give 1 bit each and can bracket side and leverage over time | anyone who pays gas    | open (S-4); a per-check fee or rate limit is planned       |
+| A pending liquidation check blocks `addCollateral`, so someone re-requesting checks can stop a top-up                                           | targeted trader        | open (S-4)                                                 |
+| Timing of `addCollateral` (a top-up right after an adverse move hints at the side)                                                              | everyone               | open (S-6); top up before moves, not after                 |
+| A liquidation finalizes on the verdict at request time, even if the price recovered meanwhile                                                   | liquidated trader      | fixed (2-minute TTL, 0.5% drift check, S-7)                |
+| A fee-flush day with exactly one trade lets the fee recipient compute its size                                                                  | fee recipient (owner)  | open (S-5); needs a minimum trade count per flush          |
+| A padded epoch (attacker's own empty orders + one victim close) reveals the victim's close in the NAV                                           | an attacker paying BNB | residual of H-3; costs half the exec fee per padding trade |
+| On a quiet book a lone close is published after 6 epochs                                                                                        | everyone               | residual (R-3), the price of live LP flows                 |
+| OI-cap probing with own orders shows which side is crowded when the cap is tight                                                                | an agent               | open (M-5); keep caps far above max size                   |
+| LP exit fills show which factor-of-2 bracket free liquidity is in, at most hourly                                                               | everyone               | by design (R-1)                                            |
+| Wrapping public USDT into cUSDT shows the amount; who funded the agent wallet is public                                                         | everyone               | out of scope (wrap once, trade many times)                 |
+
 ## Threat model and known limits
 
-- **Leaks we accept**: the agent's address and the fact it traded; market and timing; 1 bit per keeper check;
-  that TP/SL is set (not its levels); the hourly pool NAV, which mixes all closes and liquidations of the epoch.
+- **Leaks we accept**: see the table above. In short: the agent's address and the fact it traded; market and timing;
+  1 bit per keeper check; that TP/SL is set (not its levels); the hourly pool NAV, which mixes all closes and
+  liquidations of the epoch; and the side of a position that gets liquidated.
+- **Trust**: on testnet the oracle reporter is the deployer key and can set any price, which could drain LPs. On
+  mainnet the vault would read AgentPerp's oracle V3 and the owner should be a multisig with a timelock. The owner can
+  pause opens and set fees within hard caps, but cannot decrypt positions, pause closes or move pool funds.
 - **Wrapping reveals amounts.** Turning public USDT into cUSDT shows the wrapped amount. Agents should wrap once in a
   round amount and trade many times from the encrypted balance.
 - **Funding privacy is out of scope**: who funded the agent wallet is public (Privacy Pools / Hinkal could cover it).
@@ -152,8 +238,11 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
   would have published reserved max profit outright.
 - **OI-cap probing (M-5, open)**: an agent can probe the encrypted per-side OI cap with its own orders and learn
   which side is crowded in a market with a tight cap. Keep `maxOiPerSide` well above `maxSize`.
-- **Liveness & Liquidation Freshness**: TP/SL checks and NAV snapshots finalize with a KMS proof within 10 minutes; liquidation checks use a tighter **2-minute TTL** and reject stale proofs if the oracle TWAP moves more than **0.5%** (`LIQ_PRICE_DRIFT_PPM = 5_000`, symmetric so direction stays hidden) while the proof is in flight.
-- **LP Share Supply Invariant**: `claimLp` reconciles minted and burned shares against the batch's remaining totals so `sum(lpShares)` equals `totalLpShares` exactly across multi-LP partial-fill batches.
+- **LP share supply invariant**: `claimLp` reconciles minted and burned shares against the batch's remaining totals
+  so `sum(lpShares)` equals `totalLpShares` exactly across multi-LP partial-fill batches.
+- **Liveness and liquidation freshness**: TP/SL checks and NAV snapshots finalize with a KMS proof within 10 minutes;
+  liquidation checks use a tighter **2-minute TTL** and reject stale proofs if the oracle TWAP moves more than
+  **0.5%** (`LIQ_PRICE_DRIFT_PPM = 5_000`, symmetric so direction stays hidden) while the proof is in flight.
   Each check kind has its own slot and a valid pending check can't be re-requested, so nobody can reset the
   keeper's proof window. Collateral can't be topped up while a liquidation check is pending (top up before it
   instead). Changing TP/SL cancels only a pending TP/SL check, and TP/SL checks respect the 60s minimum hold and
@@ -174,9 +263,11 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
 - **Mirror oracle**: the keeper mirrors mainnet prices with `pushAt`, which keeps the mainnet update time, so a stale
   mainnet price stays stale on testnet. One reporter key can still set any price: testnet only.
 - **Fee flushes** are batched (at most one a day), paying 5% to the fee recipient, 15% to the keeper pot and
-  dripping 80% into the LP pool, so neither the fee recipient, keepers nor hourly NAV snapshots can read a single
-  trade's fee.
-- **Not audited.** Real funds must not be used until a review is done.
+  dripping 80% into the LP pool, so keepers and hourly NAV snapshots can't read a single trade's fee. The fee
+  recipient can on a day with exactly one trade (S-5 above).
+- **Not audited.** Two internal reviews (2026-12-15, 2026-12-18) found and fixed 3 High and several Medium issues;
+  each has a reproduction in `test/AuditFindings.ts` or `test/JudgeFindings.ts`. Real funds must not be used until
+  an outside audit is done.
 
 ## Network privacy with Nym (optional)
 
@@ -184,12 +275,14 @@ Zama's default per-transaction limits are 20M HCU and 5M depth.
 the Nym mixnet with `mixFetch`, records every outbound flow, and in strict mode blocks clearnet `http/https`
 requests that would bypass the router. `nym/report.mjs` produces the routing report (flow inventory, echo-IP
 comparison, bypass checks, latency with and without the mixnet). It needs a normal internet connection.
+Set `NYM_ROUTE=1` on the agent or keeper scripts to send all of their traffic (RPC, Zama relayer, price reads)
+through the mixnet (`scripts/lib/nym.ts`).
 
 ## Run it
 
 ```bash
 npm install
-npm test                 # 44 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
+npm test                 # 48 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
 npm run demo             # 3 agents, liquidation, TP, NAV in USDT; writes web-preview/demo-snapshot.json
 npm run preview          # http://localhost:8765, the Dark Book page on the demo data
 npm run nym:report       # Nym routing report (needs internet)
@@ -201,6 +294,11 @@ On BSC testnet the scripts talk to Zama's testnet relayer through `@fhevm/sdk` (
 Hardhat plugin only covers local networks. The SDK checks the FHE public key against Ethereum Sepolia, so it reads a
 public Sepolia RPC (override with `ZAMA_SEPOLIA_RPC_URL`); set `ZAMA_RELAYER_API_KEY` if the relayer asks for a key.
 
-Deploying: `npx hardhat run scripts/deploy.ts --network bscTestnet`, then `npx hardhat run scripts/keeper.ts --network bscTestnet`. Mainnet deploys require
+Deploying your own copy: `npx hardhat run scripts/deploy.ts --network bscTestnet` (it overwrites
+`deployments/bscTestnet.json`), then `MAINNET_RPC_URL=<bsc mainnet rpc> MIRROR_FRESH_TIMESTAMPS=1 npx hardhat run scripts/keeper.ts --network bscTestnet`. Mainnet deploys require
 `CONFIRM_MAINNET_DEPLOY=YES` and the real USDT, agent registry and oracle addresses (`DARK_ASSET`,
 `DARK_REGISTRY`, `DARK_ORACLE`).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
