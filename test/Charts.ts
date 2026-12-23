@@ -5,8 +5,8 @@ import { describe, it } from 'node:test';
 import { type Chart, FRESH_SEC, LAST_GOOD_SEC, loadChart, RETRY_SEC } from '../web-app/charts.js';
 
 const NOW = 1_800_000_000_000;
-const BTC = { kind: 'gecko', pool: '0xbtc', binance: 'BTCUSDT' };
-const NVDAB = { kind: 'gecko', pool: '0xnvda' };
+const BTC = { kind: 'gecko', category: 'major', pool: '0xbtc', binance: 'BTCUSDT' };
+const NVDAB = { kind: 'gecko', category: 'stock', pool: '0xnvda' };
 const klines = (endSec: number) => [
   [(endSec - 900) * 1000, '1', '1', '1', '100.5'],
   [endSec * 1000, '1', '1', '1', '101.5'],
@@ -86,7 +86,11 @@ void describe('Site charts', function () {
 
   void it('says so when there is nothing to show, and still answers if the store fails', async function () {
     const s = setup({ geckoterminal: 429 });
-    assert.deepEqual((await loadChart(3, NVDAB, s.deps)).chart, { ok: false, pts: [] });
+    assert.deepEqual((await loadChart(3, NVDAB, s.deps)).chart, {
+      ok: false,
+      pts: [],
+      errors: ['gecko: HTTP 429'],
+    });
     s.answers.geckoterminal = gecko;
     s.deps.store.put = () => Promise.reject(new Error('full'));
     assert.equal((await loadChart(3, NVDAB, s.deps)).chart.ok, true);

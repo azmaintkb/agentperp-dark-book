@@ -10,7 +10,7 @@
 
 import { createPublicClient, http, parseAbi, parseAbiItem, decodeEventLog, getAddress, isAddress, verifyTypedData } from 'viem';
 import { bscTestnet } from 'viem/chains';
-import { loadChart } from './charts.ts';
+import { loadChart, MARKET_POOLS } from './charts.ts';
 
 const CHAIN_ID = 97;
 const PAIR_TTL_SEC = 900;
@@ -39,18 +39,6 @@ const ADDR = {
   mainnetAiRegistry: '0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F',
 };
 
-const MARKET_POOLS = {
-  0: { kind: 'agentperp', category: 'meme', pool: '0xe56041cddbb46db01c67b7a62684f428a04db8c6' }, // AGCBNB
-  1: { kind: 'agentperp', category: 'meme', pool: '0x6c3d8b927b8c38d5907ae64b17804871c97cef97' }, // AIBNB
-  2: { kind: 'agentperp', category: 'meme', pool: '0x38fbdd5ce58a73de08e670ad114b2a78c4298956' }, // STARSAIBNB
-  3: { kind: 'gecko', category: 'stock', pool: '0x8fb4243b553ac29ba088acf00b9b7da24bd6690c' }, // NVDAB
-  4: { kind: 'gecko', category: 'stock', pool: '0xb0f5e5400e8f0f7c242f2b7740c004f020579c41' }, // TSLAB
-  5: { kind: 'gecko', category: 'major', pool: '0x46cf1cf8c69595804ba91dfdd8d6b960c9b0a7c4', binance: 'BTCUSDT' }, // BTC
-  6: { kind: 'gecko', category: 'major', pool: '0x36696169c63e42cd08ce11f5deebbcebae652050', binance: 'BNBUSDT' }, // BNB
-  7: { kind: 'gecko', category: 'major', pool: '0xbe141893e4c6ad9272e8c04bab7e6a10604501a5', binance: 'ETHUSDT' }, // ETH
-  8: { kind: 'gecko', category: 'major', pool: '0x7f51c8aaa6b0599abd16674e2b17fec7a9f674a1', binance: 'CAKEUSDT' }, // CAKE
-  9: { kind: 'gecko', category: 'major', pool: '0x71f5a8f7d448e59b1ede00a19fe59e05d125e742', binance: 'XRPUSDT' }, // XRP
-};
 
 const VAULT_ABI = parseAbi([
   'function marketCount() view returns (uint256)',
@@ -674,7 +662,8 @@ export default {
       const hit = await cache.match(cacheKey);
       if (hit) return hit;
       const { chart, maxAge } = await loadChart(mId, MARKET_POOLS[mId], {
-        fetch: (target, init) => fetch(target, init),
+        // Workers send no User-Agent by default, and some APIs refuse requests without one.
+        fetch: (target, init) => fetch(target, { ...init, headers: { ...init.headers, 'User-Agent': 'darkbook-charts/1.0' } }),
         store: edgeChartStore(url.origin),
         now: Date.now,
       });

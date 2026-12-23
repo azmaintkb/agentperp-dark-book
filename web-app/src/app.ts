@@ -9,6 +9,7 @@ import {
   type Hex,
   type WalletClient,
 } from 'viem';
+import { loadChart, MARKET_POOLS, type ChartDeps } from '../charts.ts';
 import {
   CONTRACTS,
   CTOKEN_ABI,
@@ -481,6 +482,11 @@ function getOnboardPrompt(): string {
 // ---------------------------------------------------------------------------
 
 const CHART_REFRESH_MS = 5 * 60_000;
+const BROWSER_CHART_DEPS: ChartDeps = {
+  fetch: (url, init) => fetch(url, init),
+  store: { get: async () => undefined, put: async () => undefined },
+  now: Date.now,
+};
 
 async function fetchCharts() {
   // Runs on every state poll, but only asks for charts that are missing, out of date or past their refresh time.
@@ -498,20 +504,14 @@ async function fetchCharts() {
         let pts: [number, number][] = Array.isArray(j.pts) ? j.pts : [];
         let asOf = Number(j.asOf) || now;
         let fresh = pts.length >= 2 && !j.stale;
-        if (!pts.length && !appState.charts.has(m.id) && m.quoteUnit === 'USD' && m.pool) {
-          const g = await fetch(
-            `https://api.geckoterminal.com/api/v2/networks/bsc/pools/${m.pool}/ohlcv/minute?aggregate=15&limit=96&currency=usd`,
-            { headers: { Accept: 'application/json' } },
-          );
-          if (g.ok) {
-            const gj = await g.json();
-            const list = gj?.data?.attributes?.ohlcv_list || [];
-            pts = list
-              .map((row: any) => [Number(row[0]), Number(row[4])] as [number, number])
-              .filter((x: [number, number]) => Number.isFinite(x[0]) && Number.isFinite(x[1]) && x[1] > 0)
-              .sort((a: [number, number], b: [number, number]) => a[0] - b[0]);
+        const market = MARKET_POOLS[m.id];
+        if (!fresh && market && market.kind !== 'agentperp') {
+          // The sources often refuse the worker's shared addresses, but answer a visitor's browser.
+          const { chart } = await loadChart(m.id, market, BROWSER_CHART_DEPS);
+          if (chart.ok) {
+            pts = chart.pts;
             asOf = now;
-            fresh = pts.length >= 2;
+            fresh = true;
           }
         }
         if (pts.length >= 2) {
