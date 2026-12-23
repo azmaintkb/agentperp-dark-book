@@ -135,7 +135,7 @@ keeper hasn't pushed a price in the last 30 minutes.
   batch's `keeperFee`, paid out in BNB to whoever finalizes that epoch's NAV snapshot. No close path refunds the
   whole fee, so an empty order always costs half of it, even if its owner runs its TP/SL from a second address. Because every order pays the exact same public BNB amount, it reveals nothing, keeps
   permissionless watchers profitable in BNB, and makes empty-order spam cost real BNB.
-- **Keeper pot (USDT).** 15% of every trading fee goes into an encrypted keeper pot (added at the daily fee flush).
+- **Keeper pot (USDT).** 10% of every trading fee goes into an encrypted keeper pot (added at the daily fee flush).
   Each keeper action (a liquidation, an hourly NAV snapshot, the daily fee flush) pays its caller a
   flat 0.2 USDT bounty from the pot, on top of the BNB fee, as long as the pot holds at least 0.2 USDT; otherwise
   it pays 0. All-or-nothing payouts tell a keeper at most one bit about the pot, never its size. TP/SL closes earn
@@ -157,13 +157,21 @@ keeper hasn't pushed a price in the last 30 minutes.
 
 - **`ConfidentialUSDT`**: OpenZeppelin `ERC7984ERC20Wrapper` around BSC USDT, with 6 decimals (rate 1e12 for
   18-decimal BEP-20 USDT). Positions are capped at 1e12 units (1M USDT), which keeps all PnL math inside `euint64`.
-- **`DarkPerpVault`**: same economics as AgentPerp V3: 1-5x leverage, 0.10% fee per side (**80% LP real yield dripped
-  on daily `flushFees()`, 15% keeper pot, 5% owner**; there is no token to burn), 0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`,
+- **`DarkPerpVault`**: same economics as AgentPerp V3: 1-5x leverage, 0.10% fee per side (**65% LP real yield dripped
+  on daily `flushFees()`, 20% AGC buyback & burn, 10% keeper pot, 5% owner**), 0.10%/day borrow fee to LPs, max profit `min(size, 3x collateral)`,
   5% maintenance margin, 80% max LP utilisation, plus the flat BNB execution fee that self-funds watchers. Two deliberate
   differences: the liquidator gets a flat confidential-token reward (5% of the market's public minimum collateral, plus 100% of the
   position's escrowed BNB execution fee), because a reward of 5% of collateral would tell the liquidator the position's
   collateral; and the minimum LP deposit is 1,000 units (0.001 USDT), so no deposit can round down to 0
   shares.
+- **`AgcFeeSplitter`**: the vault's fee recipient. At most once a week anyone can call `distribute()`: 20% of trading
+  fees are unwrapped to public USDT for the AGC buyback, and 5% goes to the owner's treasury as cUSDT. The weekly amount
+  is public, so buyback funding can be checked, and it reveals that week's fee total. A week with a single trade would
+  reveal its size. The owner can change the buyback address (`RecipientsUpdated` event). The testnet vault listed above
+  predates this split (80% LP / 15% keepers / 5% owner).
+- **`AgcBuybackBurner`** (mainnet only, not deployed yet): buys AGC with that USDT and sends it straight to the burn
+  address `0x...dEaD`. It has no owner and no withdraw function. Anyone can call `buyAndBurn()`: up to 500 USDT an hour,
+  and only if at least 95% of the fair amount is burned, priced from Chainlink BNB/USD and AgentPerp's AGC TWAP.
 - **LP side**: LPs queue deposits (public USDT) and withdrawals (shares) with `requestDepositLP` /
   `requestWithdrawLP`. Once per hour (epoch) anyone can call `requestNavSnapshot`, which closes the batch and
   publicly decrypts the pool balance together with the batch's withdrawal fill (one `euint128`). The fill is the
@@ -203,7 +211,7 @@ learn, from the 2026-12-15 and 2026-12-18 reviews:
 | A pending liquidation check blocks `addCollateral`, so someone re-requesting checks can stop a top-up                                           | targeted trader        | open (S-4)                                                 |
 | Timing of `addCollateral` (a top-up right after an adverse move hints at the side)                                                              | everyone               | open (S-6); top up before moves, not after                 |
 | A liquidation finalizes on the verdict at request time, even if the price recovered meanwhile                                                   | liquidated trader      | fixed (2-minute TTL, 0.5% drift check, S-7)                |
-| A fee-flush day with exactly one trade lets the fee recipient compute its size                                                                  | fee recipient (owner)  | open (S-5); needs a minimum trade count per flush          |
+| The weekly AGC buyback amount is public, so a week with exactly one trade shows that trade's size                                               | everyone               | open (S-5); needs a minimum trade count per flush          |
 | A padded epoch (attacker's own empty orders + one victim close) reveals the victim's close in the NAV                                           | an attacker paying BNB | residual of H-3; costs half the exec fee per padding trade |
 | On a quiet book a lone close is published after 6 epochs                                                                                        | everyone               | residual (R-3), the price of live LP flows                 |
 | OI-cap probing with own orders shows which side is crowded when the cap is tight                                                                | an agent               | open (M-5); keep caps far above max size                   |
@@ -262,9 +270,9 @@ learn, from the 2026-12-15 and 2026-12-18 reviews:
   bound, so they keep running when the market gaps.
 - **Mirror oracle**: the keeper mirrors mainnet prices with `pushAt`, which keeps the mainnet update time, so a stale
   mainnet price stays stale on testnet. One reporter key can still set any price: testnet only.
-- **Fee flushes** are batched (at most one a day), paying 5% to the fee recipient, 15% to the keeper pot and
-  dripping 80% into the LP pool, so keepers and hourly NAV snapshots can't read a single trade's fee. The fee
-  recipient can on a day with exactly one trade (S-5 above).
+- **Fee flushes** are batched (at most one a day), paying 25% to the fee recipient (`AgcFeeSplitter`), 10% to the keeper pot and
+  dripping 65% into the LP pool, so keepers and hourly NAV snapshots can't read a single trade's fee. The splitter
+  publishes the buyback share weekly (S-5 above).
 - **Not audited.** Two internal reviews (2026-12-15, 2026-12-18) found and fixed 3 High and several Medium issues;
   each has a reproduction in `test/AuditFindings.ts` or `test/JudgeFindings.ts`. Real funds must not be used until
   an outside audit is done.
@@ -282,7 +290,7 @@ through the mixnet (`scripts/lib/nym.ts`).
 
 ```bash
 npm install
-npm test                 # 48 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
+npm test                 # 59 tests on the in-process FHEVM (mock mode), incl. audit-finding reproductions
 npm run demo             # 3 agents, liquidation, TP, NAV in USDT; writes web-preview/demo-snapshot.json
 npm run preview          # http://localhost:8765, the Dark Book page on the demo data
 npm run nym:report       # Nym routing report (needs internet)

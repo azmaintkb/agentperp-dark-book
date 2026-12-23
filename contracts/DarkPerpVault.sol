@@ -27,8 +27,8 @@ import {IAgentIdRegistry, IPriceOracle} from "./interfaces/IDarkBookExternal.sol
 ///    interest, LP liquidity) opens as an empty position (size 0, no fee) that can be closed for a full
 ///    collateral refund, so a revert can never reveal which encrypted check failed.
 ///
-/// Economics mirror AgentPerpVault V3: 1x to 5x leverage, 0.10% fee per side (80% LP real yield, 15% keeper
-/// pot, 5% owner), 0.10%/day borrow fee to LPs, max profit min(size, 3x collateral), 5% maintenance margin,
+/// Economics mirror AgentPerpVault V3: 1x to 5x leverage, 0.10% fee per side (65% LP real yield, 20% AGC
+/// buyback, 10% keeper pot, 5% owner), 0.10%/day borrow fee to LPs, max profit min(size, 3x collateral), 5% maintenance margin,
 /// liquidator reward of 5% of the market's minimum collateral, 80% max LP utilisation, plus a flat BNB execution fee that self-funds watchers.
 ///
 /// Collateral: USDT through its ERC-7984 wrapper (cUSDT, 6 confidential decimals).
@@ -50,7 +50,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
     /// @dev Liquidator reward = 5% of the market's public minimum collateral (a flat amount per market), so the
     ///      liquidator's decrypted reward can't reveal the position's collateral (review N-4).
     uint64 private constant LIQ_REWARD_BPS = 500;
-    /// @notice Flat cUSDT bounty (0.2 USDT) per keeper action, paid from the keeper pot (15% of trade fees).
+    /// @notice Flat cUSDT bounty (0.2 USDT) per keeper action, paid from the keeper pot (10% of trade fees).
     uint64 private constant KEEPER_BOUNTY = 200_000;
     uint64 private constant BORROW_FEE_PPM_PER_DAY = 1_000; // 0.10% of size per day
     uint256 private constant MAX_DEVIATION_BPS = 1_500; // 15% spot vs TWAP
@@ -182,9 +182,9 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
     euint64 private _pool; // LP-owned collateral units (realized)
     euint64 private _reserved; // sum of open positions' maxProfit
-    euint64 private _ownerAccrued; // owner 5% + keeper 15% of trade fees, split on flushFees()
+    euint64 private _feesAccrued; // all trade fees since the last flushFees(), which splits them; kept out of _pool until
+    // then so opens stay invisible in the hourly NAV
     euint64 private _keeperPot; // pays KEEPER_BOUNTY per keeper action while it holds at least that much
-    euint64 private _lpFeeAccrued; // dripped into _pool on daily flushFees() so opens stay invisible in hourly NAV
 
     // LP accounting (LP amounts are public; only the pool's moving balance is encrypted)
     mapping(address => uint256) public lpShares;
@@ -288,8 +288,7 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
 
         _pool = _persist(FHE.asEuint64(0));
         _reserved = _persist(FHE.asEuint64(0));
-        _ownerAccrued = _persist(FHE.asEuint64(0));
-        _lpFeeAccrued = _persist(FHE.asEuint64(0));
+        _feesAccrued = _persist(FHE.asEuint64(0));
         _keeperPot = _persist(FHE.asEuint64(0));
     }
 
@@ -756,18 +755,19 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
         emit NavPublished(batchId, nav, paid);
     }
 
-    /// @notice Flush accrued trading fees (80% dripped into the LP pool, 15% to the keeper pot, 5% owner; amounts stay
-    ///         encrypted). The caller earns a keeper bounty.
+    /// @notice Flush accrued trading fees (65% dripped into the LP pool, 10% to the keeper pot, 25% to the fee recipient:
+    ///         AgcFeeSplitter sends 20% to AGC buybacks and 5% to the owner; amounts stay encrypted). The caller earns a keeper bounty.
     function flushFees() external nonReentrant {
         // Batched: flushing right after a single trade would let the fee recipient read that trade's fee (= size).
         if (block.timestamp < lastFeeFlushAt + FEE_FLUSH_INTERVAL) revert FlushTooSoon();
         lastFeeFlushAt = block.timestamp;
-        euint64 ownerAmount = FHE.div(_ownerAccrued, 4); // 5% of fees; the other 15% joins the keeper pot
-        _keeperPot = _persist(FHE.add(_keeperPot, FHE.sub(_ownerAccrued, ownerAmount)));
-        _pool = _persist(FHE.add(_pool, _lpFeeAccrued));
-        _ownerAccrued = _persist(FHE.asEuint64(0));
-        _lpFeeAccrued = _persist(FHE.asEuint64(0));
-        _pay(feeRecipient, ownerAmount);
+        euint64 fees = _feesAccrued;
+        euint64 toKeepers = FHE.div(fees, 10); // 10%
+        euint64 toRecipient = FHE.div(fees, 4); // 25%
+        _feesAccrued = _persist(FHE.asEuint64(0));
+        _keeperPot = _persist(FHE.add(_keeperPot, toKeepers));
+        _pool = _persist(FHE.add(_pool, FHE.sub(FHE.sub(fees, toKeepers), toRecipient))); // 65% and rounding dust
+        _pay(feeRecipient, toRecipient);
         _payKeeper();
         emit FeesFlushed();
     }
@@ -970,12 +970,10 @@ contract DarkPerpVault is ZamaBscConfig, Ownable2Step, ReentrancyGuard {
             block.timestamp <= uint256(c.requestedAt) + ttl;
     }
 
-    /// @dev Trade fee split: 80% LP pool, 15% keeper pot, 5% owner. All of it is batched in flushFees, so neither
-    ///      the hourly NAV nor the keeper pot moves with a single trade.
+    /// @dev Trade fees wait here until flushFees splits a whole day of them, so neither the hourly NAV nor the keeper
+    ///      pot moves with a single trade.
     function _accrueTradeFee(euint64 fee) internal {
-        euint64 ownerAndKeeper = FHE.div(fee, 5); // 20%
-        _ownerAccrued = _persist(FHE.add(_ownerAccrued, ownerAndKeeper));
-        _lpFeeAccrued = _persist(FHE.add(_lpFeeAccrued, FHE.sub(fee, ownerAndKeeper))); // 80%
+        _feesAccrued = _persist(FHE.add(_feesAccrued, fee));
     }
 
     /// @dev Pays msg.sender KEEPER_BOUNTY from the keeper pot if the pot holds that much, else 0. All or nothing, so
