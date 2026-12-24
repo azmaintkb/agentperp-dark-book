@@ -8,7 +8,7 @@
 ## What Is Dark Book?
 Built for the Agentic Coin (`$AGC`) ecosystem: confidential perpetual futures for Binance `.ai` agents using Zama FHEVM + ERC-7984 Confidential USDT (`cUSDT`, 6 decimals).
 Each agent's direction (`ebool`), size, collateral, max profit, leverage, and relative TP/SL (`euint64`) stay encrypted on-chain; oracle prices and hourly epoch LP NAV stay public.
-Testnet uses `cUSDT` across 10 crypto, US stock, and AGC ecosystem markets; planned post-audit mainnet launch directs protocol fees to `$AGC` buyback & burn while keeping mainnet AgentPerp V3 untouched.
+Testnet uses `cUSDT` across 10 crypto, US stock, and AGC ecosystem markets; trading fees split 65% LPs / 20% `$AGC` buyback & burn / 10% keepers / 5% owner. The buyback share is unwrapped to public USDT at most once a week; AGC is bought and burned on mainnet only (not live yet). Mainnet AgentPerp V3 stays untouched.
 
 ## Live BSC Testnet Contracts (chainId 97)
 - DarkPerpVault: `0x90a1ca88564bd058e38922cf2b593f95076fa219`

@@ -1407,8 +1407,8 @@ function renderDashboard() {
   const banner = $('modeBanner');
   if (banner) {
     banner.innerHTML = zh
-      ? `<b>AGC 生态隐私升级 · BSC 测试网 (Chain 97) · BNB Chain 隐私黑客松 (Zama 赛道)：</b>测试网使用 <code>cUSDT</code>，未来主网规划将协议手续费用于回购并销毁 <b>$AGC</b>。主网 <a href="https://agentperpdex.xyz/">agentperpdex.xyz</a> 与真实 AGC 金库完全隔离且不受影响。`
-      : `<b>AGC Ecosystem Privacy Mode · BSC Testnet (Chain 97) · BNB Privacy Hackathon (Zama Track):</b> Testnet settles in <code>cUSDT</code>; planned mainnet launch directs protocol fees to <b>$AGC buyback &amp; burn</b>. Live mainnet <a href="https://agentperpdex.xyz/">agentperpdex.xyz</a> and real AGC funds remain untouched.`;
+      ? `<b>AGC 生态隐私升级 · BSC 测试网 (Chain 97) · BNB Chain 隐私黑客松 (Zama 赛道)：</b>测试网使用 <code>cUSDT</code>，交易手续费的 20% 用于回购并销毁 <b>$AGC</b>（主网上线后执行）。主网 <a href="https://agentperpdex.xyz/">agentperpdex.xyz</a> 与真实 AGC 金库完全隔离且不受影响。`
+      : `<b>AGC Ecosystem Privacy Mode · BSC Testnet (Chain 97) · BNB Privacy Hackathon (Zama Track):</b> Testnet settles in <code>cUSDT</code>; <b>20% of trading fees go to $AGC buyback &amp; burn</b> once live on mainnet. Live mainnet <a href="https://agentperpdex.xyz/">agentperpdex.xyz</a> and real AGC funds remain untouched.`;
   }
 
   const statsEl = $('stats');
@@ -1418,7 +1418,7 @@ function renderDashboard() {
     const openPos = d ? `${d.vault.openPositionCount}` : '—';
     const totPos = d ? `${d.vault.positionCount} total · Block #${d.blockNumber.toLocaleString()}` : 'BSC Testnet';
     const fee = d ? `${Number(formatEther(BigInt(d.vault.execFeeBnb))).toFixed(4)} tBNB` : '0.0003 tBNB';
-    const batchFee = d ? `Batch pot: ${Number(formatEther(BigInt(d.vault.batch.keeperFee))).toFixed(4)} tBNB` : '15% trade fee pot';
+    const batchFee = d ? `Batch pot: ${Number(formatEther(BigInt(d.vault.batch.keeperFee))).toFixed(4)} tBNB` : '10% trade fee pot';
 
     statsEl.innerHTML = `
       <div class="stat"><span>${zh ? 'LP 金库净值 (小时快照)' : 'LP Vault NAV (Hourly)'}</span><b class="green">${nav}</b><small>${shares}</small></div>
@@ -2117,8 +2117,8 @@ function renderContracts() {
       ['FHE Stack', 'Zama FHEVM (@fhevm/solidity 0.14.9 · @fhevm/sdk)'],
       ['Collateral', 'ConfidentialUSDT (ERC-7984, 6 decimals)'],
       ['Leverage & Margin', '1×–5× · 5% maintenance · maxProfit min(size, 3× col)'],
-      ['Trade Fee & Borrow', '0.10% per side (15% keeper pot) · 0.10%/day borrow'],
-      ['Mainnet $AGC Alignment', 'Planned mainnet cUSDT fees fund $AGC buyback & burn'],
+      ['Trade Fee & Borrow', '0.10% per side · 0.10%/day borrow'],
+      ['Trade Fee Split', '65% LPs · 20% $AGC buyback & burn · 10% keepers · 5% owner'],
       ['Execution Fee', '0.0003 tBNB flat (self-funds liq / TP-SL / NAV)'],
       ['Epoch NAV & LP Queue', 'Hourly batch · min 3 closes (max 6h) · 1/2^k exit fill'],
       ['Spread & Hold Guards', 'Max 3% open/TP-SL spread · 60s min hold'],
@@ -2160,7 +2160,7 @@ function renderContracts() {
     guar.innerHTML = [
       '<b>Zero secret-dependent reverts:</b> orders breaching encrypted caps open as 0-size refundable positions so errors never leak caps.',
       '<b>Testnet-only / pre-audit roadmap:</b> before mainnet real funds, liquidation proof freshness, exact LP withdrawal share reconciliation, and an independent audit are required.',
-      '<b>AGC Ecosystem alignment:</b> testnet uses <code>cUSDT</code> for broad crypto &amp; stock markets; planned post-audit mainnet launch routes protocol fees to <b>$AGC buyback &amp; burn</b>.',
+      '<b>AGC Ecosystem alignment:</b> testnet uses <code>cUSDT</code> for broad crypto &amp; stock markets; 20% of trading fees are set aside for <b>$AGC buyback &amp; burn</b>, sent out as public USDT at most once a week (AGC is bought and burned on mainnet only).',
       '<b>Mainnet V3 isolation:</b> live BSC Mainnet AgentPerp V3 (<code>agentperpdex.xyz</code>) stays completely untouched.',
     ]
       .map((x) => `<li>${x}</li>`)

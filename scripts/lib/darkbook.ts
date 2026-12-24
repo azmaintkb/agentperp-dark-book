@@ -22,6 +22,8 @@ export type Deployment = {
     oracle: Address;
     cToken: Address; // its ERC-7984 confidential wrapper (cUSDT)
     vault: Address;
+    feeSplitter?: Address; // AgcFeeSplitter (deployments from before the AGC buyback split have none)
+    agcBurner?: Address; // AgcBuybackBurner (mainnet only: AGC does not exist on testnet)
   };
   markets: { id: number; symbol: string; oracleMarketId: number }[];
 };
@@ -92,6 +94,12 @@ export async function contractsFor(conn: NetworkConnection, d: Deployment, walle
     oracle: await conn.viem.getContractAt('MirrorPriceOracle', d.contracts.oracle, opts),
     cToken: await conn.viem.getContractAt('ConfidentialUSDT', d.contracts.cToken, opts),
     vault: await conn.viem.getContractAt('DarkPerpVault', d.contracts.vault, opts),
+    feeSplitter: d.contracts.feeSplitter
+      ? await conn.viem.getContractAt('AgcFeeSplitter', d.contracts.feeSplitter, opts)
+      : null,
+    agcBurner: d.contracts.agcBurner
+      ? await conn.viem.getContractAt('AgcBuybackBurner', d.contracts.agcBurner, opts)
+      : null,
   };
 }
 
@@ -259,6 +267,7 @@ export type KeeperLog = (line: string) => void;
 
 export class DarkBookKeeper {
   private lastNavRequestAt = 0;
+  private lastFeeAttemptAt = 0;
   private readonly planner: CheckPlanner;
 
   constructor(
@@ -294,8 +303,11 @@ export class DarkBookKeeper {
     let liquidated = 0;
     let triggered = 0;
     let checks = 0;
+    const lastFlush = await this.c.vault.read.lastFeeFlushAt();
+    let opensSinceFlush = 0;
     for (let id = 1n; id <= count; id++) {
       const p = await this.c.vault.read.getPosition([id]);
+      if (p[2] > lastFlush) opensSinceFlush++;
       if (!p[3]) continue;
       const feed = feeds.get(p[1]);
       const now = await this.chainTime();
@@ -327,7 +339,57 @@ export class DarkBookKeeper {
       await this.publishNav();
       this.lastNavRequestAt = nowSeconds;
     }
+    if (nowSeconds - this.lastFeeAttemptAt >= this.navEverySeconds) {
+      await this.settleFees(lastFlush, opensSinceFlush);
+      this.lastFeeAttemptAt = nowSeconds;
+    }
     return { liquidated, triggered, checks, pushed };
+  }
+
+  /** Daily: hand fees to LPs, the keeper pot and the splitter. Weekly: send the AGC buyback share out as USDT. */
+  async settleFees(lastFlush: bigint, opensSinceFlush: number) {
+    try {
+      const now = await this.chainTime();
+      // With fewer than 3 new trades, the next public NAV would show about one trade's fee, and so its size: wait.
+      if (opensSinceFlush >= 3 && now >= lastFlush + 86_400n) {
+        await waitTx(this.conn, await this.c.vault.write.flushFees());
+        this.log('  keeper: flushed trading fees');
+      }
+      await this.distributeBuyback(now);
+      await this.buyAndBurnAgc(now);
+    } catch (err) {
+      this.log(`  keeper: fee settlement failed: ${(err as Error).message.split('\n')[0]}`);
+    }
+  }
+
+  /** Up to 500 USDT an hour until the burner is empty. It reverts on a bad price: the next attempt retries. */
+  private async buyAndBurnAgc(now: bigint) {
+    const b = this.c.agcBurner;
+    if (!b || now < (await b.read.lastBuyAt()) + (await b.read.MIN_INTERVAL())) return;
+    // Under 1 USDT is not worth the gas.
+    if ((await this.c.asset.read.balanceOf([b.address])) < 10n ** 18n) return;
+    await waitTx(this.conn, await b.write.buyAndBurn());
+    this.log('  keeper: bought and burned AGC');
+  }
+
+  private async distributeBuyback(now: bigint) {
+    const s = this.c.feeSplitter;
+    if (!s) return;
+    if (now < (await s.read.lastDistributedAt()) + (await s.read.INTERVAL())) return;
+    if (BigInt((await this.c.cToken.read.confidentialBalanceOf([s.address])) as Hex) === 0n) return; // no fees yet
+    const receipt = await waitTx(this.conn, await s.write.distribute());
+    const pc = await this.conn.viem.getPublicClient();
+    const [ev] = await pc.getContractEvents({
+      address: s.address,
+      abi: s.abi,
+      eventName: 'Distributed',
+      blockHash: receipt.blockHash,
+    });
+    const id = ev.args.unwrapRequestId!;
+    const dec = await publicDecrypt(this.conn, id);
+    const units = BigInt(dec.value as bigint);
+    await waitTx(this.conn, await this.c.cToken.write.finalizeUnwrap([id, units, dec.proof]));
+    this.log(`  keeper: sent ${fmtUnits(units)} to the AGC buyback wallet`);
   }
 
   private async chainTime() {

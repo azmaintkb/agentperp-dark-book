@@ -207,7 +207,9 @@ log('beta closed its position manually');
 await networkHelpers.time.increase(86_400); // next epochs: NAV once per hour, fee flushes at most once a day
 await keeper.publishNav();
 await vault.write.flushFees();
-log('Fees flushed: 80% to the LP pool, 15% to the keeper pot, 5% to the fee recipient (amounts stay encrypted)');
+log(
+  'Fees flushed: 65% to the LP pool, 10% to the keeper pot, 25% to the fee recipient (20% AGC buyback, 5% owner) (amounts stay encrypted)',
+);
 
 console.log(`\n=== Final c${preset.symbol} balances (decrypted by each owner) ===`);
 const balances = {
