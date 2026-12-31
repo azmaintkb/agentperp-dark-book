@@ -1,0 +1,19 @@
+{
+  "name": "darkbook-keeper-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-transform-types --test test/*.test.ts",
+    "dry-run": "node --experimental-transform-types src/dry-run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "viem": "2.55.19"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251230.0",
+    "@types/node": "^22.20.5",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.54.0"
+  }
+}

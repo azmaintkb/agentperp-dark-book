@@ -13,6 +13,9 @@ dist
 node_modules
 types
 web-app
+keeper-worker/node_modules
+keeper-worker/.wrangler
+keeper-worker/package-lock.json
 
 # files
 *.env

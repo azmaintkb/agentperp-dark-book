@@ -8,5 +8,5 @@
     "types": ["node"],
     "verbatimModuleSyntax": true
   },
-  "exclude": ["web-app"]
+  "exclude": ["web-app", "keeper-worker"]
 }

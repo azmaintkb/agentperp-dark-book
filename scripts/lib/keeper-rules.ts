@@ -82,13 +82,43 @@ export function priceUsable(feed: Feed, now: bigint) {
 type Side = 'up' | 'down';
 type TriggerMemory = { levels: string; up: bigint; down: bigint; checkedAt: bigint };
 
-/** Remembers what earlier "no" answers already rule out. In memory only: a restart costs a few extra checks. */
+/** JSON snapshot of CheckPlanner, with bigints stored as decimal strings. */
+export type CheckPlannerSnapshot = {
+  liq: [string, string][];
+  liqAt: [string, string][];
+  trigger: [string, { levels: string; up: string; down: string; checkedAt: string }][];
+};
+
+/** Remembers what earlier "no" answers already rule out. The PC keeper keeps this in memory only. */
 export class CheckPlanner {
   private readonly liq = new Map<string, bigint>(); // position:direction => highest move + borrow answered "no"
   private readonly liqAt = new Map<string, bigint>(); // position => time of the last answer
   private readonly trigger = new Map<string, TriggerMemory>();
 
   constructor(readonly rules: KeeperRules = DEFAULT_RULES) {}
+
+  snapshot(): CheckPlannerSnapshot {
+    return {
+      liq: [...this.liq.entries()].map(([k, v]) => [k, v.toString()]),
+      liqAt: [...this.liqAt.entries()].map(([k, v]) => [k, v.toString()]),
+      trigger: [...this.trigger.entries()].map(([k, m]) => [
+        k,
+        { levels: m.levels, up: m.up.toString(), down: m.down.toString(), checkedAt: m.checkedAt.toString() },
+      ]),
+    };
+  }
+
+  restore(snap: CheckPlannerSnapshot | null | undefined) {
+    this.liq.clear();
+    this.liqAt.clear();
+    this.trigger.clear();
+    if (!snap) return;
+    for (const [k, v] of snap.liq ?? []) this.liq.set(k, BigInt(v));
+    for (const [k, v] of snap.liqAt ?? []) this.liqAt.set(k, BigInt(v));
+    for (const [k, m] of snap.trigger ?? []) {
+      this.trigger.set(k, { levels: m.levels, up: BigInt(m.up), down: BigInt(m.down), checkedAt: BigInt(m.checkedAt) });
+    }
+  }
 
   liquidationDue(id: bigint, entry: bigint, openedAt: bigint, twap: bigint, now: bigint) {
     const { up, ppm } = moveFrom(entry, twap);
