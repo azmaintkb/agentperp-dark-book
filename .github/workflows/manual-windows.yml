@@ -25,3 +25,5 @@ jobs:
       - run: npm run build:ts
       - run: npm test
       - run: npm run test:coverage
+      - run: npm ci --prefix keeper-worker
+      - run: npm test --prefix keeper-worker

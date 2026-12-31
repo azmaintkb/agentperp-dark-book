@@ -42,6 +42,8 @@
     "demo": "hardhat run scripts/demo-local.ts",
     "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
     "keeper": "hardhat run scripts/keeper.ts",
+    "keeper-worker:test": "npm test --prefix keeper-worker",
+    "keeper-worker:dry-run": "npm run dry-run --prefix keeper-worker",
     "agent": "hardhat run scripts/agent.ts",
     "nym:report": "node nym/report.mjs",
     "preview": "node -e \"require('http').createServer((q,s)=>{const f=require('path').join('web-preview',decodeURIComponent(q.url.split('?')[0]).replace(/\\/$/,'/index.html'));require('fs').readFile(f,(e,b)=>{if(e){s.writeHead(404);return s.end()}s.writeHead(200,{'content-type':f.endsWith('.json')?'application/json':'text/html'});s.end(b)})}).listen(8765,()=>console.log('http://localhost:8765'))\""

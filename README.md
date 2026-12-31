@@ -299,6 +299,90 @@ Deploying your own copy: `npx hardhat run scripts/deploy.ts --network bscTestnet
 `CONFIRM_MAINNET_DEPLOY=YES` and the real USDT, agent registry and oracle addresses (`DARK_ASSET`,
 `DARK_REGISTRY`, `DARK_ORACLE`).
 
+## Always-on testnet keeper (Cloudflare Worker)
+
+The PC keeper (`scripts/keeper.ts`) stops when that machine sleeps or restarts. [`keeper-worker/`](keeper-worker/) is
+the same testnet keeper as a Cloudflare Worker named **`darkbook-keeper`**, on cron `* * * * *` (every minute).
+Liquidation proofs expire after 2 minutes, so the tick is shorter than the mainnet AgentPerp keeper's 5 minutes.
+Do **not** rename it to `dex`, `keeper`, `darkbook`, or `bawdesk`.
+
+The Worker talks to BSC testnet and the Zama testnet relayer over plain HTTP (`viem` + `POST /v2/public-decrypt`).
+`@fhevm/sdk` and the Hardhat plugin do not run in the Workers isolate. A decrypt requested on one tick is finalized
+on a later tick, still inside the vault TTL. Pending handles, last "no" prices, relayer job ids and backoff live in
+Workers KV, so a restart does not re-check every position.
+
+**Plan:** Workers Paid. A pass exceeds the Free plan's 10 ms CPU, 50 subrequests, and 1,000 KV writes/day.
+
+**Kill switch:** `KEEPER_ENABLED` defaults to `false`. Deploying never sends a transaction. A KV key
+`keeper:enabled` overrides the var when set, so you can disable without a redeploy. The signing key is only the
+Worker secret `KEEPER_PRIVATE_KEY`. Never commit it, never put it in `.env` in this repo, never log it.
+
+Read-only endpoints: `GET /health` (last pass, last error, wallet, balance, enabled), `GET /status` and
+`GET /stats.json` (pending decrypt jobs, backoff, last stats), `GET /dry-run` (one pass with sending disabled).
+
+### Deploy (owner runs these; nothing in this PR deploys)
+
+On Windows PowerShell use `npx.cmd`. Create the KV namespace first, paste the printed id into
+`keeper-worker/wrangler.jsonc` in place of `REPLACE_WITH_KV_NAMESPACE_ID`, then:
+
+```powershell
+cd keeper-worker
+npm install
+npx.cmd wrangler kv namespace create KEEPER_KV
+# paste the id into wrangler.jsonc
+npx.cmd wrangler secret put KEEPER_PRIVATE_KEY
+npx.cmd wrangler deploy
+```
+
+`wrangler secret put` prompts for the key. The same oracle-reporter key the PC keeper uses is the one that can
+`push` / `pushAt` on `MirrorPriceOracle`. Confirm the Worker is up and still disabled:
+
+```powershell
+npx.cmd wrangler deployments list
+curl https://darkbook-keeper.<your-subdomain>.workers.dev/health
+```
+
+`/health` must show `"enabled": false` until you flip the switch.
+
+Dry-run a pass against testnet with sending disabled (no key required):
+
+```powershell
+$env:BSC_TESTNET_RPC_URL='https://bsc-testnet-rpc.publicnode.com'
+$env:MAINNET_RPC_URL='https://bsc-rpc.publicnode.com'
+$env:MIRROR_FRESH_TIMESTAMPS='1'
+npm run dry-run
+```
+
+Or `GET /dry-run` on the deployed Worker.
+
+### Enable / disable
+
+Leave the Worker deployed and disabled until the PC keeper is stopped. Then either:
+
+```powershell
+# instant kill switch (no redeploy)
+npx.cmd wrangler kv key put --binding KEEPER_KV keeper:enabled false
+# enable after cutover
+npx.cmd wrangler kv key put --binding KEEPER_KV keeper:enabled true
+```
+
+or set `"KEEPER_ENABLED": "true"` in `wrangler.jsonc` and redeploy. The KV flag wins when it is set.
+
+To turn sending back off: `npx.cmd wrangler kv key put --binding KEEPER_KV keeper:enabled false`.
+
+### Cutover checklist
+
+The PC keeper and the Worker must never both send. One signing key, one sender.
+
+1. Deploy `darkbook-keeper` with `KEEPER_ENABLED` still `false`. Confirm `/health` shows `enabled: false`.
+2. Run a dry-run and check `/status`.
+3. Stop the Windows scheduled task **Dark Book Keeper AutoStart**.
+4. Stop its `node` process (the Hardhat `scripts/keeper.ts` loop). Confirm it is gone.
+5. Only then enable the Worker (`keeper:enabled` = `true`).
+6. Watch `/health`: `lastPassAt` should move every minute, `lastError` should stay empty, and the wallet balance
+   should fund pushes and checks.
+7. Keep the PC task disabled so a reboot cannot start a second sender.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
